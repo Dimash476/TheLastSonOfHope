@@ -36,12 +36,13 @@ const BRIDGE_Z = [H - 620, H - 800, H - 980];
 // Прочность частей и скорость, с которой тело проходит корпус насквозь
 const PART_HP = { main: 3500, L: 800, R: 800, tower: 600, ring: 800 };
 const RAM_SPEED = 120;
-const RAMS = 5;         // столько пролётов насквозь выдерживает главный корпус
+const RAMS = 6;         // столько пролётов насквозь выдерживает главный корпус; последний — сцена (shiprun.js)
 const RAM_GAP = 1.2;    // с: пока тело внутри и ещё столько после выхода, это всё тот же пролёт
 const WOUND_RADIO = [null,
   'ШТАБ: Есть пробитие корпуса. Он ещё держится.',
   'ШТАБ: Корабль горит. Пожар идёт вдоль всего корпуса.',
   'ШТАБ: Он кренится и теряет высоту!',
+  'ШТАБ: Двигатели сбоят, по корпусу идут разрывы.',
   'ШТАБ: Корпус трещит по швам. Ещё один такой удар, и он рухнет.',
 ];
 const HOLES = 16;
@@ -116,7 +117,8 @@ function finish(g, glow = 0) {
   return n;
 }
 
-function buildHull() {
+// lite — без мелких надстроек и полос огней: для флота вдали, где их всё равно не видно
+export function buildHull(lite = false) {
   const rnd = mulberry32(90817);
   const parts = [];
   const towerParts = [], ringParts = [], side = { '-1': [], 1: [] };
@@ -161,7 +163,7 @@ function buildHull() {
   parts.push(finish(new THREE.BoxGeometry(66, 2, 118).translate(0, -SHIP.belly - 0.6, -120), 1));
 
   // Цепочки огней вдоль бортов (длинные тонкие полосы) и надстройки
-  for (const [z0, z1, x0, x1, y] of [
+  if (!lite) for (const [z0, z1, x0, x1, y] of [
     [H - 40, H - 900, 14, 150, 10], [H - 120, H - 1100, 10, 104, 34],
   ]) {
     for (const s of [-1, 1]) {
@@ -178,7 +180,7 @@ function buildHull() {
       }
     }
   }
-  for (let i = 0; i < 170; i++) {
+  if (!lite) for (let i = 0; i < 170; i++) {
     const t = rnd(), z = H - 220 - t * 880;
     const wk = Math.sin(Math.min(1, (t + 0.1) * 1.3) * Math.PI) * 130;
     const x = (rnd() * 2 - 1) * (wk + 10);
@@ -192,7 +194,7 @@ function buildHull() {
   };
 }
 
-function createHullMaterial() {
+export function createHullMaterial() {
   const uTime = { value: 0 }, uHeat = { value: 0 }, uDead = { value: 0 }, uHoleN = { value: 0 };
   const uHoles = { value: Array.from({ length: HOLES }, () => new THREE.Vector4(0, 0, 0, 0)) };
   const mat = new THREE.MeshStandardMaterial({ color: 0x3a3e4a, roughness: 0.46, metalness: 0.55, side: THREE.DoubleSide });
@@ -462,6 +464,7 @@ export class Warship {
   // Наружу выпускаем всегда: и на малой скорости, и когда корабль уже падает или лежит
   collide(body, from, dt = 0) {
     if (this.state === 'off') return;
+    if (body === this.inv.player && this.inv.shipRun?.on) return;
     const g = this.group.position, R2 = 850 * 850;
     if (body.pos.distanceToSquared(g) > R2 && from.distanceToSquared(g) > R2) return;
     const speed = body.vel.length();
@@ -489,7 +492,8 @@ export class Warship {
         _c.copy(L);
         continue;
       }
-      if (inside) { _c.copy(_l); continue; }
+      // Корабль уже падает: на скорости герой проходит его насквозь, борт не тормозит
+      if (inside || (body === this.inv.player && speed >= RAM_SPEED)) { _c.copy(_l); continue; }
       // Борт: остаёмся по свою сторону, скорость вдоль него сохраняется
       body.pos.copy(_c).applyMatrix4(this.group.matrixWorld);
       _n.set(_c.x, _c.y - 6, 0);
@@ -520,6 +524,7 @@ export class Warship {
     // Вход и выход рвут обшивку, но за один пролёт корпус теряет не больше одной доли прочности,
     // с какой скорости ни влети и сколько частей ни задень
     const fresh = hero && this.passT <= 0;
+    this.heroRam = hero;
     if (fresh) { this.passParts.clear(); this.passMain = 0; }
     if (hero) this.passT = RAM_GAP;
     const first = !hero || !this.passParts.has(part);
@@ -547,13 +552,20 @@ export class Warship {
     W.effects.flash(p, 50);
     W.effects.impactFX(1, p, 0.32, 14);
     this.chunks(p, dir, 14);
-    I.player.hitstop = Math.max(I.player.hitstop, first ? 0.11 : 0.05);
-    I.fx.play('shipRam', { gain: first ? 2.4 : 1.5, pos: p }) || W.audio?.metal(1, p.clone());
-    I.fx.play('shipBlast', { gain: 1.4, pos: p });
-    I.theme.duck(1);
+    // Героя таран корабля не держит: ни стоп-кадра, ни замедления, ни потери скорости
+    if (!hero) I.player.hitstop = Math.max(I.player.hitstop, first ? 0.11 : 0.05);
+    // Пробитие громкое, но свой трек из music/ под ним не стихает
+    I.fx.play('shipRam', { gain: first ? 4 : 2.8, pos: p }) || W.audio?.metal(1, p.clone());
+    I.fx.play('shipBlast', { gain: 2.6, pos: p });
+    // Скрежет и удар в середине частот: под музыкой слышно именно их, низ она закрывает
+    W.audio?.metal(1.6, p.clone());
+    W.audio?.boom(0.9, p.clone());
+    // Музыка ныряет на миг и сразу возвращается: таран слышно, а сама она не пропадает
+    I.theme.duck(0.55);
+    W.audio?.duckMusic(0.55, 0.12);
     I.fx.crashZoom(first ? 9 : 5, first ? 0.28 : 0.15);
-    if (fresh) I.slowFor(0.4, 0.3);
-    body.vel.multiplyScalar(0.8);
+    if (!hero) body.vel.multiplyScalar(0.8);
+    this.heroRam = false;
   }
 
   // Куски обшивки: улетают вместе с ударом
@@ -577,14 +589,14 @@ export class Warship {
     this.addHole(l, amount);
     if (amount >= 150) this.addFire(l);
     if (P.key !== 'main' && P.hp <= 0 && !P.off) this.dropPart(P.key);
-    if (this.parts.main.hp <= 0) this.startFall();
+    if (this.parts.main.hp <= 0) this.down();
     else this.wound();
   }
 
   // Корпус сдаёт по долям: на каждой доле новый стон, цепочка взрывов внутри, сильнее крен и просадка
   wound() {
     const M = this.parts.main, n = Math.floor((1 - M.hp / M.max) * RAMS + 1e-3);
-    if (n <= this.wounds || this.state !== 'hover') return;
+    if (n <= this.wounds || this.state !== 'hover' || this.inv.shipRun?.on) return;
     this.wounds = n;
     this.blastN += 3 + n;
     this.blastIn = 0.25;
@@ -621,12 +633,13 @@ export class Warship {
     _l.copy(P.center).applyMatrix4(this.group.matrixWorld);
     I.world.fire.explosion(_l, 4);
     I.world.effects.flash(_l, 60);
-    I.fx.play('shipGroan', { gain: 0.8, pos: _l });
-    I.fx.play('shipBlast', { gain: 0.8, pos: _l });
+    this.loud('shipGroan', 1.6, _l);
+    if (this.state === 'hover') this.loud('shipBlast', 2, _l);
+    I.world.audio?.duckMusic(0.3, 0.4);
     I.story.radio(key === 'tower' ? 'ШТАБ: Есть! У корабля снесена башня.' : key === 'ring' ? 'ШТАБ: Двигатели корабля сбиты. Он теряет высоту.' : 'ШТАБ: От корабля отвалилось лезвие. Он рушится по кускам.', 4);
     if (this.state === 'hover') {
       this.parts.main.hp -= 300;
-      if (this.parts.main.hp <= 0) this.startFall();
+      if (this.parts.main.hp <= 0) this.down();
       else this.wound();
     }
   }
@@ -680,7 +693,7 @@ export class Warship {
   // Орудия: корабль отвечает, когда его трогают или герой подлетел слишком близко
   turrets(dt) {
     const I = this.inv, X = I.heroC;
-    if (this.state !== 'hover' || !I.fightOn || I.heroDown) return;
+    if (this.state !== 'hover' || !I.fightOn || I.heroDown || I.shipRun?.on) return;
     if (!this.aggro && X.distanceToSquared(this.group.position) > 700 * 700) return;
     this.turretT -= dt;
     if (this.turretT > 0) return;
@@ -698,6 +711,13 @@ export class Warship {
   }
 
   // ---------------------------------------------------------------- падение
+  // Корпус сдал. Добил его герой тараном — сцена последнего тарана, она сама уронит корабль
+  down() {
+    if (!this.alive || this.inv.shipRun?.on) return;
+    if (this.heroRam && this.inv.shipRun?.tryStart()) return;
+    this.startFall();
+  }
+
   startFall() {
     if (!this.alive) return;
     this.alive = false;
@@ -707,7 +727,13 @@ export class Warship {
     this.blastT = 0;
     this.setBeam(false);
     this.setHum(0);
-    this.inv.fx.play('shipGroan', { gain: 1, pos: this.group.position });
+    this.loud('shipGroan', 2.4, this.group.position);
+    this.loud('shipBlast', 2.6, this.group.position, 0.8);
+    this.inv.fx.play('bigBoom', { gain: 1.4, rate: 0.7 });
+    // Глубокий провал и эхо по городу: слышно везде одинаково, без точки
+    this.inv.fx.play('shipCrash', { gain: 2.4 });
+    // Корабль гибнет: музыка на миг уходит под грохот и быстро возвращается
+    this.inv.world.audio?.duckMusic(0.55, 1.2);
     this.inv.onShipDown();
   }
 
@@ -722,8 +748,15 @@ export class Warship {
     W.effects.shockwave(p.clone(), { type: 'sphere', radius: 50 * k, life: 0.8, opacity: 0.5, color: 0xffa060 });
     W.effects.flash(p, 60);
     this.chunks(p, _a.set(0, 1, 0), 8);
-    I.fx.play('shipBlast', { gain: 0.7, pos: p.clone() });
+    // Звука нет: в падении частые взрывы звучали стуком поверх гула падения
     if (Math.random() < 0.45) this.addHoleRaw(L);
+  }
+
+  // Гибель корабля слышна на весь город: к звуку из точки (он гаснет с расстоянием) добавляем ближний слой
+  loud(name, gain, pos, rate = 1) {
+    const fx = this.inv.fx;
+    fx.play(name, { gain, pos, rate });
+    fx.play(name, { gain: gain * 0.6, rate });
   }
 
   addHoleRaw(l) {
@@ -748,9 +781,10 @@ export class Warship {
     W.effects.flash(p, 80);
     W.effects.impactFX(1, p, 0.3, 10);
     I.fx.smokeAt(p, 1.4);
-    I.fx.play('shipBlast', { pos: p });
-    I.fx.play('slam', { pos: p, rate: 0.75 });
-    I.theme.duck(0.85);
+    // Слышно только падение: земля гудит под корпусом — нос, середина и корма (на каждом из восьми касаний гул слился бы в кашу)
+    if (i === 0 || i === 3 || i === 7) this.inv.fx.play('shipQuake', { gain: i === 0 ? 2.2 : 1.4, rate: 0.9 + Math.random() * 0.15 });
+    I.theme.duck(0.5);
+    W.audio?.duckMusic(0.35, 0.5);
   }
 
   updateFall(dt) {
@@ -808,15 +842,17 @@ export class Warship {
         P.mesh.visible = false;
         const p = _b.clone().setY(gy);
         I.world.city.damageRadius(p.clone().setY(gy + 20), 60, 800, 60);
-        I.fx.crash(p, 1);
+        I.fx.crash(p, 1, true);
         I.world.dust.burst(p.clone().setY(gy + 3), 60, { size: [16, 36], speed: 50, life: [4, 9], flat: true });
         I.fx.smokeAt(p, 1.1);
       }
     }
   }
 
-  // Низкий гул двигателей: громче, когда корабль рядом
-  setHum(k, audio) {
+  // Гул двигателей: низкий, тяжёлый, дышит медленными волнами — громче, когда корабль рядом.
+  // Слои: суб (24 и 48 Гц), рык пилой квинтой (36,7 и 55 Гц) за фильтром, который медленно открывается
+  // и закрывается, тяжёлая пульсация и бурый шум. На ноутбуке суб не слышен — рык и его обертона слышны
+  setHum(k, audio, fade = 0) {
     const A = audio || this.audio;
     if (!A?.ctx) return;
     this.audio = A;
@@ -825,21 +861,63 @@ export class Warship {
       if (k <= 0) return;
       const out = ctx.createGain();
       out.gain.value = 0;
+      const osc = (type, f, dest, g) => {
+        const o = ctx.createOscillator(), gn = ctx.createGain();
+        o.type = type; o.frequency.value = f; gn.gain.value = g;
+        o.connect(gn).connect(dest);
+        return o;
+      };
+      // Суб
+      const sub = ctx.createGain();
+      sub.connect(out);
+      // Рык: фильтр «дышит» раз в ~7 с, громкость пульсирует ~0,45 Гц
       const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass'; lp.frequency.value = 130;
-      const a = ctx.createOscillator(), b = ctx.createOscillator();
-      a.type = b.type = 'sawtooth';
-      // Ровно октава: близкие частоты дали бы биения, гул ходил бы волнами
-      a.frequency.value = 33; b.frequency.value = 66;
-      a.connect(lp); b.connect(lp);
+      lp.type = 'lowpass'; lp.frequency.value = 150; lp.Q.value = 3;
+      const throb = ctx.createGain();
+      throb.gain.value = 0.75;
+      lp.connect(throb).connect(out);
+      const lfo = ctx.createOscillator(), lfoG = ctx.createGain();
+      lfo.frequency.value = 0.14; lfoG.gain.value = 75;
+      lfo.connect(lfoG).connect(lp.frequency);
+      const pulse = ctx.createOscillator(), pulseG = ctx.createGain();
+      pulse.frequency.value = 0.45; pulseG.gain.value = 0.25;
+      pulse.connect(pulseG).connect(throb.gain);
       const rum = ctx.createBufferSource();
       rum.buffer = A.brown; rum.loop = true;
-      rum.connect(lp);
-      lp.connect(out).connect(A.master);
-      a.start(); b.start(); rum.start();
-      this.hum = { out, nodes: [a, b, rum] };
+      const rf = ctx.createBiquadFilter();
+      rf.type = 'lowpass'; rf.frequency.value = 90;
+      const rg = ctx.createGain();
+      rg.gain.value = 1.4;
+      rum.connect(rf).connect(rg).connect(out);
+      // Рык через перегруз: из низа рождаются обертона 100–400 Гц. Их слышно и в динамиках ноутбука,
+      // и под музыкой, а ухо само достраивает по ним глубокий низ
+      const grit = ctx.createGain();
+      grit.gain.value = 3;
+      const shaper = ctx.createWaveShaper();
+      const curve = new Float32Array(1024);
+      for (let i = 0; i < 1024; i++) curve[i] = Math.tanh((i / 511.5 - 1) * 2.4);
+      shaper.curve = curve;
+      const gb = ctx.createBiquadFilter();
+      gb.type = 'bandpass'; gb.frequency.value = 190; gb.Q.value = 0.7;
+      const gg = ctx.createGain();
+      gg.gain.value = 0.42;
+      grit.connect(shaper).connect(gb).connect(gg).connect(throb);
+      // Ровные октавы и квинта: близкие частоты дали бы биения, гул ходил бы рябью
+      const nodes = [
+        osc('sine', 24, sub, 0.9), osc('sine', 48, sub, 0.5),
+        osc('sawtooth', 36.7, lp, 0.6), osc('sawtooth', 55, lp, 0.45), osc('sawtooth', 73.4, lp, 0.2),
+        osc('sine', 36.7, grit, 1), osc('sawtooth', 55, grit, 0.5),
+        lfo, pulse, rum,
+      ];
+      out.connect(A.master);
+      for (const n of nodes) n.start();
+      this.hum = { out, nodes };
     }
-    this.hum.out.gain.setTargetAtTime(k * 0.12, ctx.currentTime, k > 0 ? 0.6 : 0.2);
+    // fade — с: за сколько гул стихает (уход в бой с десантом — медленно)
+    this.hum.out.gain.setTargetAtTime(k * 0.32, ctx.currentTime, k > 0 ? 0.6 : fade || 0.2);
+    // Трек из music/ идёт мимо общего выхода и закрыл бы гул: рядом с кораблём он чуть уходит под него.
+    // Только чуть: заход корабля длится долго, и при сильном приглушении музыки в начале Вторжения почти не слышно
+    if (k > 0.05) A.duckMusic(0.15 * k, 0.15);
   }
 
   update(dt, listener, audio) {
@@ -906,11 +984,13 @@ export class Warship {
       this.gunLeft -= dt;
       if (this.gunLeft <= 0) this.gun.visible = false;
     }
-    // Бой окончен: корабль больше не гудит (на паузе сюда не попадаем, гул глушит Invasion.setPaused)
-    if (listener && this.alive && !this.inv.ended) {
+    // Гул — только в начале: прилёт, переговоры, разгром. С боем с десантом он стихает
+    // (на паузе сюда не попадаем, гул глушит Invasion.setPaused)
+    const early = !['wave', 'duel', 'badend'].includes(this.inv.stage);
+    if (listener && this.alive && !this.inv.ended && early) {
       const d = g.position.distanceTo(listener);
       this.setHum(smoothstep(30000, 1200, d), audio);
-    }
+    } else if (this.hum && !early) this.setHum(0, audio, 1.5);
   }
 
   // Выстрел главного калибра в точку; off — погасить

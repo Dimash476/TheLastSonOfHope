@@ -138,6 +138,9 @@ const STEPPE_BLOCKS = `
 const _toSun = new THREE.Vector3(), _qSun = new THREE.Quaternion(), _qI = new THREE.Quaternion(), _white = new THREE.Color();
 
 // Небо, солнце, туман, земля с дорогами, рельеф, вода, облака.
+// Ямы в плоской земле и рельефе: x, z, радиус (0 — нет). Под вырезом своя чаша ямы (boss/combo.js)
+export const GROUND_HOLES = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] };
+
 export class Environment {
   constructor(scene, renderer) {
     this.scene = scene;
@@ -508,6 +511,7 @@ export class Environment {
         uSleeper: { value: new THREE.Vector3(DISTRICTS.sleeper.x, DISTRICTS.sleeper.z, STEPPE ? 0 : DISTRICTS.sleeper.r) },
         uCampus: { value: new THREE.Vector3(DISTRICTS.campus.x, DISTRICTS.campus.z, STEPPE ? 0 : DISTRICTS.campus.r) },
         uWet: mat.userData.uWet,
+        uHoles: GROUND_HOLES,
       });
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
@@ -525,6 +529,7 @@ export class Environment {
           uniform vec3 uSleeper, uCampus;
           uniform vec3 uTowns[${TOWNS.length}];
           uniform vec3 uMega[${Math.max(1, MEGA_SITES.length)}];
+          uniform vec4 uHoles[3];
           float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float vnoise(vec2 p) {
             vec2 i = floor(p), f = fract(p);
@@ -550,6 +555,7 @@ export class Environment {
             if (inPlane > 0.5 && p.x > uBeach.x && p.y > uBeach.y && p.y < uBeach.z) discard;
             float pondD = length(p - uPond.xy);
             if (pondD < uPond.z) discard;
+            for (int i = 0; i < 3; i++) if (uHoles[i].z > 0.0 && length(p - uHoles[i].xy) < uHoles[i].z) discard;
 
             vec3 grass   = ${STEPPE ? 'mix(vec3(0.155, 0.17, 0.05), mix(vec3(0.42, 0.42, 0.2), vec3(0.58, 0.52, 0.28), vnoise(p * 0.004) * 0.6 + vnoise(p * 0.03) * 0.4), 0.85)' : 'vec3(0.20, 0.30, 0.13)'};
             vec3 asphalt = vec3(0.055, 0.058, 0.064);
@@ -772,6 +778,7 @@ ${STEPPE ? '            col = mix(col, vec3(0.43, 0.39, 0.29) * (0.85 + 0.3 * vn
 
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
     mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHoles = GROUND_HOLES;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vTPos;\nattribute float farm;\nattribute float meadow;\nvarying float vFarm;\nvarying float vMeadow;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvTPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFarm = farm;\nvMeadow = meadow;');
@@ -780,10 +787,12 @@ ${STEPPE ? '            col = mix(col, vec3(0.43, 0.39, 0.29) * (0.85 + 0.3 * vn
           varying vec3 vTPos;
           varying float vFarm;
           varying float vMeadow;
+          uniform vec4 uHoles[3];
           float th(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
           float tn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
             return mix(mix(th(i), th(i+vec2(1,0)), f.x), mix(th(i+vec2(0,1)), th(i+vec2(1,1)), f.x), f.y); }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
+          for (int i = 0; i < 3; i++) if (uHoles[i].z > 0.0 && length(vTPos.xz - uHoles[i].xy) < uHoles[i].z) discard;
           diffuseColor.rgb *= 0.8 + 0.35 * (tn(vTPos.xz * 0.01) * 0.6 + tn(vTPos.xz * 0.12) * 0.4);
           {
             // Лоскутные поля: повёрнутые участки, у каждого своя культура и борозды

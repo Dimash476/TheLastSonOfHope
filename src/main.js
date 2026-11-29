@@ -306,6 +306,8 @@ function setCosmos(on) {
   const was = cosmos;
   cosmos = on;
   blackHole.off = whiteHole.off = !on;
+  // Во Вторжении дыра появляется, только когда флот Ксаррона уходит через неё (invasion.openHole)
+  if (on && invasion.active && invasion.hideHole) blackHole.off = true;
   galaxy.off = !on;
   kbm.tabOK = on;
   // Герой был у Ксаррона, в межгалактике или падал в дыру — домой, к городу
@@ -588,6 +590,8 @@ window.addEventListener('keydown', (e) => {
     else hud.toast(soundscape.toggleScore() ? 'МУЗЫКА: ВКЛ' : 'МУЗЫКА: ВЫКЛ');
   }
   if (e.code === 'KeyI' && !paused && mode === 'sim') hud.toast(radio.cycle());
+  // Перемотка Вторжения для проверки комбо: сразу бой с генералом
+  if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
   if (e.code === 'KeyG' && !paused) { qualityIndex = (qualityIndex + 1) % QUALITY.length; hud.toast(applyQuality(qualityIndex)); }
 });
 
@@ -599,7 +603,9 @@ function resetWorld(quiet = false) {
   glass.clear();
   dust.clear();
   sparks.clear();
+  player.breath.clear();
   effects.clear();
+  invasion.combo?.clearScars();
   fire.clear();
   traffic.clear();
   parked?.reset();
@@ -769,6 +775,7 @@ function step(dt, active) {
   const h = renderer.domElement.height;
   dust.setScale(h, camera.fov);
   sparks.setScale(h, camera.fov);
+  player.breath.setScale(h, camera.fov);
   fire.setScale(h, camera.fov);
   // Пост-эффекты удара/скорости и «толчки» камеры
   impactPass.uniforms.uImpact.value = effects.impact;

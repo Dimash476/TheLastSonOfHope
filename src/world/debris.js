@@ -10,6 +10,36 @@ const hashCell = (ix, iz) => ((ix * 73856093) ^ (iz * 19349663)) & (TABLE - 1);
 
 const CONCRETE = new THREE.Color(0x77706a);
 
+// Чистый взгляд для сцен: куски между камерой (a) и тем, на что она смотрит (b), плавно сжимаются
+// в точку и не закрывают кадр. on = 0 — выключено. Падают и бьются они как обычно
+export const DEBRIS_CLEAR = { on: { value: 0 }, a: { value: new THREE.Vector3() }, b: { value: new THREE.Vector3() } };
+
+function clearView(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uClrOn = DEBRIS_CLEAR.on;
+    sh.uniforms.uClrA = DEBRIS_CLEAR.a;
+    sh.uniforms.uClrB = DEBRIS_CLEAR.b;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        uniform float uClrOn;
+        uniform vec3 uClrA;
+        uniform vec3 uClrB;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        if (uClrOn > 0.5) {
+          vec3 cc = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz - uClrA;
+          vec3 ab = uClrB - uClrA;
+          float L = max(length(ab), 1.0), t = dot(cc, ab) / L;
+          float r = length(cc - ab / L * t), R = 5.0 + max(t, 0.0) * 0.2;
+          // Вне конуса взгляда, за камерой или уже у самой цели — как есть
+          float k = max(smoothstep(R, R * 1.5 + 3.0, r), smoothstep(L - 45.0, L - 25.0, t));
+          if (t < 0.0) k = 1.0;
+          // Совсем рядом с камерой — убрать в любом случае
+          k = min(k, smoothstep(9.0, 18.0, length(cc)));
+          transformed *= k;
+        }`);
+  };
+}
+
 // Кусок бетона, а не ровный кирпич: рваные грани. Совпадающие вершины смещаем одинаково, чтобы не было щелей
 function rubbleGeometry() {
   const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
@@ -36,6 +66,7 @@ export class Debris {
     const mat = glass
       ? new THREE.MeshStandardMaterial({ roughness: 0.05, metalness: 0.9, envMapIntensity: 1.5 })
       : new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.02 });
+    clearView(mat);
     this.mesh = new THREE.InstancedMesh(geo, mat, N);
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

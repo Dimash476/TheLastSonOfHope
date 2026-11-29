@@ -18,7 +18,7 @@ import { clamp, damp, lerp, smoothstep } from '../utils.js';
 // Цель уносит, и следом склейка: длинный объектив с другого конца её пути, она летит прямо на камеру.
 // Клавиши (A/D, S, Пробел, C, Shift) и заряд по-прежнему дают кадры с замахом.
 
-const MAX_HITS = 6;
+const MAX_HITS = 6;             // ударов в серии: последний — финальный, сколько бы очков ни набрали до него
 const DMG = [34, 40, 48, 58, 70, 120];
 const RUSH = 300;              // м: с такого расстояния нажатие само несёт героя к цели (в космосе втрое дальше)
 const SHOULDER = [18, 200];    // м: для удара плечом нужен разгон: в упор его не сделать, издалека он не долетит
@@ -44,6 +44,8 @@ const PATTERN = [[0.5, 0.35], [-0.6, 0.2], [0.3, 0.7], [-0.4, -0.15], [0.6, 0.4]
 // Камера: a вбок, b вверх, c вперёд к цели; arc — дуга, которую она проходит за замах
 const STAGE = {
   straight: { coil: 0.46, drive: 0.12, slow: 0.2, push: 0.24, mul: 1 },
+  // ПКМ: на замахе герой отходит назад (SUPER_DRAW), удар — рывок всем телом через эти метры
+  super: { coil: 0.62, drive: 0.17, slow: 0.12, push: 0.36, mul: 1.15, reel: 0 },
   hook: { coil: 0.58, drive: 0.14, slow: 0.16, push: 0.3, mul: 1.1, reel: 2, angle: { a: 4.2, b: -0.7, c: 1.4, fov: 42, arc: -0.75 } },
   back: { coil: 0.74, drive: 0.12, slow: 0.14, push: 0.32, mul: 1.2, reel: 2, angle: { a: 3.2, b: -1.2, c: -0.8, fov: 40, arc: 1.5 } },
   shoulder: { coil: 0, drive: 0, slow: 0.32, push: 0.02, mul: 1.35, reel: 0, angle: { a: 3.2, b: 0.9, c: 6.5, fov: 46 } },
@@ -59,6 +61,7 @@ const ANGLES = [
 const FINAL_ANGLE = { a: 6.6, b: 0.9, c: -0.4, fov: 34 };
 const SUPER_ANGLE = { a: 5, b: -1.5, c: -1, fov: 34, arc: 1.2 };
 const PLOW_ANGLE = { a: 6, b: 1, c: -1.5, fov: 58 };
+const SUPER_DRAW = 4.5;        // м: на столько дальше обычного герой держится на замахе супер-удара
 // Генерал в этих состояниях занят сценой или ещё не вступил: серию на нём не начать
 const CLOSED = ['wait', 'descend', 'stand', 'watch', 'approach', 'scene', 'meteor', 'beamlock', 'climb', 'carry', 'tackle', 'seized', 'held', 'brawl', 'dead'];
 const UP = new THREE.Vector3(0, 1, 0);
@@ -78,6 +81,7 @@ export class Chain {
     this.buf = 0;
     this.readyAt = 0;
     this.n = 0;
+    this.blows = 0;    // ударов в этой серии
     this.best = 0;
     this.side = 1;
     this.hits = [];
@@ -102,6 +106,7 @@ export class Chain {
     this.phase = null;
     this.fresh = false;
     this.n = 0;
+    this.blows = 0;
     this.best = 0;
     this.queued = false;
     this.buf = 0;
@@ -127,8 +132,9 @@ export class Chain {
   // Встречный удар: кулаки сходятся только на последнем отрезке
   get meeting() { return this.phase === 'drive' || (this.phase === 'coil' && this.left < 0.05); }
 
-  // Нажатие дойдёт до следующего удара: кулак уже дошёл или цель уже летит. На рывке и замахе оно ничего не значит
-  get accepting() { return this.state === 'window' || this.phase === 'drive' || this.phase === 'push' || this.phase === 'plow'; }
+  // Нажатие дойдёт до следующего удара: кулак уже дошёл или цель уже летит. На рывке и замахе оно ничего не значит,
+  // кроме серии одним кадром: подлёт там долгий, и нажатие в нём не теряется
+  get accepting() { return this.state === 'window' || this.phase === 'drive' || this.phase === 'push' || this.phase === 'plow' || (this.film && this.state === 'chase'); }
 
   // Ничто не держит героя: можно идти в удар
   get free() {
@@ -217,6 +223,7 @@ export class Chain {
   startOn(kin) {
     this.kin = kin;
     this.n = 0;
+    this.blows = 0;
     this.fresh = true;
     this.beginChase();
   }
@@ -231,6 +238,8 @@ export class Chain {
     const I = this.inv;
     this.kin = kin;
     this.n = kind === 'punch' ? 1 : 2;
+    // Серия, начатая не с ЛКМ (комбо, луч, таран), всё равно даёт все шесть ударов
+    this.blows = 0;
     this.fresh = false;
     this.queued = false;
     this.film = true;
@@ -345,7 +354,7 @@ export class Chain {
     if (K.y < 0) return 'hammer';
     if (K.x) return 'hook';
     if (K.z < 0) return 'back';
-    if (this.heavyC >= 0.35) return 'straight';
+    if (this.heavyC >= 0.35) return 'super';
     if (this.final) return this.aim.y > 0.35 ? 'upper' : 'hammer';
     if (!this.big) return this.n % 2 ? 'hook' : 'straight';
     const kind = KINDS[this.n % KINDS.length];
@@ -384,7 +393,7 @@ export class Chain {
     this.heavyC = K.heavy;
     K.heavy = 0;
     this.sup = this.heavyC >= 0.35;
-    this.final = this.n >= MAX_HITS - 1 || this.heavyC >= 0.85;
+    this.final = this.blows >= MAX_HITS - 1 || this.heavyC >= 0.85;
     // Без клавиш и без заряда: тот самый удар одним кадром
     this.film = this.big && !this.sup && !K.x && !K.y && K.z >= 0
       && !(K.boost && d >= SHOULDER[0] && d <= SHOULDER[1] * (1 + 2 * spaceK(kin.pos.y)));
@@ -451,7 +460,7 @@ export class Chain {
     if (this.flank) _d.copy(this.from);
     else _d.subVectors(c, _a).normalize();
     // До какого зазора дойти к концу этапа. Время считаем настоящее: от замедления рывок не зависит
-    const gap = shoulderRush ? way.gap : this.phase === 'rush' ? (this.big ? 13 : 6) : this.phase === 'coil' ? way.gap + 1.15 : way.gap;
+    const gap = shoulderRush ? way.gap : this.phase === 'rush' ? (this.big ? 13 : 6) : this.phase === 'coil' ? way.gap + (this.kind === 'super' ? SUPER_DRAW : 1.15) : way.gap;
     _a.addScaledVector(_d, gap);
     _d.subVectors(_a, c);
     const dist = _d.length();
@@ -497,15 +506,17 @@ export class Chain {
       b.f = clamp(1 - this.left / this.coilLen, 0, 1);
       this.leanTo(_f, rdt, 12);
       // Супер-удар: кулак наливается светом, пока идёт замах
-      if (this.sup && this.big) {
-        P.model.fistWorldPos(b.side, _cp);
-        I.world.sparks.burst(_cp, 2, { size: [0.12, 0.4], speed: 6, life: [0.15, 0.4], color: 0xffd9a0 });
-      }
+      if (this.sup && this.big) I.fx.superCoil(P.model.fistWorldPos(b.side, _cp), b.f);
       if (this.left <= 0) {
         this.phase = 'drive';
         this.left = this.driveLen;
         I.timeScale = 0.3;
         I.fx.play('swing', { gain: 0.95, rate: this.final || this.sup ? 0.8 : 1 });
+        // Супер-удар: рывок всем телом, воздух за ним рвётся
+        if (this.kind === 'super') {
+          I.fx.airRing(_a.copy(I.heroC).addScaledVector(_f, -1.5), _f, 6, 0.35, 0.45, 0xcfe2ff);
+          I.fx.play('rush', { gain: 0.9, rate: 0.8 });
+        }
       }
     } else if (this.phase === 'drive') {
       b.k = 1;
@@ -591,6 +602,7 @@ export class Chain {
     if (this.big && this.sup) I.fx.crashZoom(9, this.coilLen);
     // Воздух втягивается и обрывается ровно в момент удара; оркестр уходит заранее
     I.fx.play('preHit', { gain: 0.95, rate: 0.62 / (this.coilLen + this.driveLen) });
+    if (this.big && this.sup) I.fx.superCharge(this.coilLen + this.driveLen);
     I.theme.duck(0.65);
   }
 
@@ -649,8 +661,10 @@ export class Chain {
       if (this.fresh) {
         // Серии ещё нет: он может успеть встретить удар
         const meet = kin.meetBlow(c);
-        if (meet) { this.met(meet, point, dir); return; }
-      } else if (Math.random() < kin.tempo.breakChain + 0.06 * (this.n - 1)) {
+        // Чистая ЛКМ — та самая серия: случайно он её не ловит. Только встречный удар или его очередь после серии
+        const lucky = meet && this.film && meet !== 'clash' && !(kin.cd.answer > 0);
+        if (meet && !lucky) { this.met(meet, point, dir); return; }
+      } else if (!this.film && Math.random() < kin.tempo.breakChain + 0.06 * (this.n - 1)) {
         // Во второй половине боя иногда успевает встретить кулак и посреди серии
         const k = this.kin;
         this.end();
@@ -667,6 +681,7 @@ export class Chain {
     const i = Math.min(this.n, MAX_HITS - 1);
     const dmg = c > 0 ? Math.max(DMG[i], 28 + 92 * c) : DMG[i];
     this.n += c > 0.6 ? 2 : 1;
+    this.blows++;
     I.bestChain = Math.max(I.bestChain, this.n);
     this.best = Math.max(this.best, this.n);
     if (kin.kind === 'general') kin.damage(dmg, point, dir, 'chain');
@@ -690,7 +705,8 @@ export class Chain {
     // Вся тяжесть удара — в BattleFX; никакой тряски, только хит-стоп и объектив
     if (this.dead && kin.kind === 'general') P.hitstop = Math.max(P.hitstop, 0.42);
     else I.fx.chainHit(point, dir, shoulder || this.sup ? Math.max(this.n, 5) : this.n, this.final || this.dead, kin);
-    if (shoulder || this.sup) {
+    if (this.sup && !this.dead) I.fx.superHit(point, dir, c, kin);
+    else if (shoulder || this.sup) {
       I.fx.airRing(point, dir, 40, 0.6, 0.55);
       I.fx.play('bigBoom', { gain: 0.8 });
     }
@@ -785,6 +801,7 @@ export class Chain {
     this.relT = 0;
     reelHit(kin.reel, 0.5, kin.reel.kind);
     I.fx.chainRelease(kin.c, dir, this.n, this.final || this.dead, kin);
+    if (this.sup) I.fx.superRelease(kin.c, dir, c, kin);
     this.heavyC = 0;
     if (this.dead || this.final) {
       // Финальный удар: большой разгон и долгий кадр

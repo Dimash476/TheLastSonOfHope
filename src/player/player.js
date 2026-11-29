@@ -3,6 +3,8 @@ import { PLAYER as P, MACH, WORLD, SPACE } from '../config.js';
 import { newReel, tickReel, HeroModel } from './model.js';
 import { clamp, damp, lerp, smoothstep } from '../utils.js';
 import { EyeLaser } from './laser.js';
+import { FrostBreath } from './breath.js';
+import { EnergyDraw } from './absorb.js';
 import { BODIES, CAP_NY, REGION, REGIONS, nearestBody, bodyGroundAt } from '../world/bodies.js';
 import { STEPPE, DISTRICTS } from '../world/layout.js';
 
@@ -59,6 +61,9 @@ export class Player {
     this.held = null; // { kind, sys, ref }
     this.laser = new EyeLaser(scene, world, { orange: true });
     this.lasering = false;
+    this.breath = new FrostBreath(scene, world);
+    this.absorb = new EnergyDraw(scene, world);
+    this.breathing = false;
     this.braking = false;
     this.latAccel = new THREE.Vector3();
     this.roll = 0;
@@ -130,6 +135,8 @@ export class Player {
       this.vel.set(0, 0, 0);
       this.charge = 0; this.slamming = false; this.grounded = false; this.falling = false; this.dashT = 0;
       this.laser.update(dt, false, camDir, this);
+      this.breath.update(dt, false, camDir, this);
+      this.absorb.update(dt, 0, this.center, this);
       this.updateOrientation(dt, camDir, camFlat);
       this.updateAnimation(dt, camDir);
       this.updateCloth(dt);
@@ -140,14 +147,20 @@ export class Player {
     if (this.driven) {
       this.driven(dt, input, camDir);
       this.tickPunch(dt, camDir);
-      this.laser.update(dt, false, camDir, this);
+      // Сцена может держать луч героя включённым (beamHold: 'plain' | 'boost'), иначе он гаснет
+      this.laser.update(dt, !!this.beamHold, this.laserAim || camDir, this, this.beamHold === 'boost');
+      this.breath.update(dt, false, camDir, this);
       this.updateOrientation(dt, camDir, camFlat);
       this.updateAnimation(dt, camDir);
       this.updateCloth(dt);
       this.updateHeld();
-      W.effects.setCharge(this.model.fistWorldPos('R', _cp), 0);
+      // Кулак может набирать силу и в сцене (комбо): chargeFx 0..1
+      // Шар свечения втрое меньше: камера сцены стоит у самого плеча и оказалась бы внутри него
+      const fxk = this.chargeFx || 0;
+      W.effects.setCharge(this.model.fistWorldPos('R', _cp), fxk * 0.3);
       W.effects.chargeK = 0;
-      W.audio?.setCharge(0);
+      W.audio?.setCharge(fxk);
+      this.absorb.update(dt, fxk, _cp, this);
       return;
     }
 
@@ -194,6 +207,10 @@ export class Player {
     // Лазер из глаз (удерживать Z, вместе с ЛКМ — усиленный): бьёт туда, куда смотрит камера
     this.lasering = input.laser && !this.slamming && !this.held && this.charge <= 0;
     this.laser.update(dt, this.lasering, this.laserAim || camDir, this, input.laserBoost);
+
+    // Холодное дыхание (удерживать Y, вместе с ЛКМ — метель): дует туда, куда смотрит камера
+    this.breathing = input.breath && !this.slamming && !this.held && this.charge <= 0;
+    this.breath.update(dt, this.breathing, camDir, this, input.breathBoost);
 
     // Погладить собаку или кошку: рядом с животным ПКМ гладит, а не заряжает удар
     this.petTarget = this.grounded && !this.held && !this.lasering && this.charge <= 0 ? W.animals?.findPettable(this.pos, 2.4) : null;
@@ -271,6 +288,7 @@ export class Player {
     } else if (this.charge > 0) {
       if (this.charge > 0.12) {
         const c = this.charge / P.heavyMaxCharge;
+        this.absorb.release(this.model.fistWorldPos('R', new THREE.Vector3()), camDir, c);
         // В бою удар сперва доходит до цели: момент попадания решает режим
         if (this.onHeavy) this.onHeavy(c); else this.heavyPunch(camDir, c);
       }
@@ -412,7 +430,7 @@ export class Player {
     W.effects.chargeK = ck;
     W.audio?.setCharge(ck);
     if (ck > 0.3) W.effects.shake(ck * ck * dt * 0.8);
-    if (ck > 0 && Math.random() < ck * 0.8) W.sparks.burst(_cp, 1, { size: [0.2, 0.5], speed: 3, life: [0.2, 0.4], color: 0xffc860 });
+    this.absorb.update(dt, ck, _cp, this);
   }
 
   // Рывок сверхскорости: в космосе на W + Shift и W + Shift + F, в дуэли — все ступени везде. Волна за спиной, вспышка, экран «врезается», низкий удар.
@@ -1149,6 +1167,7 @@ export class Player {
     a.land = damp(a.land || 0, this.landT > 0.25 && this.grounded ? 1 : 0, this.landT > 0.25 ? 18 : 5, dt);
     // Лежит: колено подтягивается, только когда он уже поднимается
     a.downed = this.downK;
+    a.butt = this.buttK || 0;   // удар задом (комбо)
     if (this.downK > 0) a.land = Math.min(a.land, 1 - this.downK);
     a.bob = air * (1 - this.flyK) * Math.sin(performance.now() * 0.002) * 0.06;
 

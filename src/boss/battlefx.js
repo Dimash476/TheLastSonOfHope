@@ -96,6 +96,18 @@ function rubble(c, dest, n, t, span, count, gain, lo, hi) {
   }
 }
 
+// Эхо от домов: тот же удар, ниже и глуше, приходит с опозданием то слева, то справа. list — [время, панорама, громкость]
+function cityEcho(c, d, n, b, list) {
+  for (const [t, pan, g] of list) {
+    const p = c.createStereoPanner();
+    p.pan.value = pan;
+    p.connect(d);
+    sweep(c, p, t, 1.8, 58, 19, g, 'sine', 0.4);
+    nburst(c, p, b, t, 2.4, g * 0.8, { freq: 320, to: 40, attack: 0.03 });
+    nburst(c, p, n, t, 0.3, g * 0.3, { type: 'bandpass', freq: 500, q: 1.2 });
+  }
+}
+
 // Воздух рвётся вокруг тела на сверхзвуке: полоса шума идёт вверх и вниз, поток бьётся турбулентностью, снизу давит пила
 function superWhoosh(c, d, n, t, dur, gain, from = 180, peak = 900, to = 120) {
   const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), lfo = c.createOscillator(), depth = c.createGain();
@@ -320,6 +332,34 @@ const SOUNDS = {
     nburst(c, d, b, 0, 5.8, 1, { freq: 460, to: 30, attack: 0.02 });
     rubble(c, d, n, 0.1, 3.8, 50, 0.24, 180, 1200);
   } },
+  // Корабль гибнет: глубокий провал низа, широкий гул слева и справа и эхо, которое долго ходит по городу
+  shipCrash: { sec: 14, wet: 0.85, ir: 5.5, build(c, d, n, b) {
+    const dr = drive(c, 3.2, d);
+    sweep(c, dr, 0, 7, 46, 13, 1, 'sine', 0.45);
+    sweep(c, dr, 0.25, 5.5, 34, 12, 0.85, 'sine', 0.5);
+    sweep(c, dr, 0, 0.6, 150, 32, 0.7, 'sawtooth', 0.4);
+    nburst(c, dr, n, 0, 0.35, 1, { freq: 1800, to: 90 });
+    nburst(c, d, b, 0, 12, 0.9, { freq: 220, to: 26, attack: 0.08, pan: -0.85 });
+    nburst(c, d, b, 0.12, 12.5, 0.9, { freq: 200, to: 24, attack: 0.1, pan: 0.85 });
+    nburst(c, d, b, 0.3, 13, 1, { freq: 90, to: 20, attack: 0.6 });
+    cityEcho(c, d, n, b, [[0.55, -0.7, 0.6], [1.1, 0.75, 0.5], [1.9, -0.4, 0.42], [2.8, 0.55, 0.34], [3.9, -0.8, 0.26], [5.2, 0.6, 0.2]]);
+    groan(c, d, 0.3, 9, 28, 0.5);
+    groan(c, d, 1.5, 7, 41, 0.3);
+    for (const t of [0.2, 1.4, 2.6, 4.1, 6]) clang(c, d, t, 42 + Math.random() * 30, 0.12, 2);
+    rubble(c, d, n, 0.2, 9, 80, 0.2, 140, 1100);
+  } },
+  // Корпус бьётся о землю: удар в грудь, земля гудит, эхо по кварталам
+  shipQuake: { sec: 9, wet: 0.8, ir: 4.5, build(c, d, n, b) {
+    const dr = drive(c, 4.5, d);
+    sweep(c, dr, 0, 3.5, 70, 15, 1, 'sine', 0.3);
+    sweep(c, dr, 0.04, 5, 38, 12, 0.9, 'sine', 0.45);
+    sweep(c, dr, 0, 0.4, 210, 40, 0.8, 'sawtooth', 0.4);
+    nburst(c, dr, n, 0, 0.25, 1, { freq: 1500, to: 120 });
+    nburst(c, d, b, 0, 7.5, 0.85, { freq: 260, to: 28, attack: 0.03, pan: -0.8 });
+    nburst(c, d, b, 0.08, 8, 0.85, { freq: 240, to: 26, attack: 0.05, pan: 0.8 });
+    cityEcho(c, d, n, b, [[0.45, 0.6, 0.45], [1.05, -0.7, 0.34], [1.9, 0.4, 0.24]]);
+    rubble(c, d, n, 0.05, 5, 60, 0.26, 150, 1200);
+  } },
   // Главный калибр корабля: разряд сверху вниз и удар по кварталу
   shipGun: { sec: 6, wet: 0.7, build(c, d, n, b) {
     const dr = drive(c, 5, d);
@@ -394,7 +434,7 @@ async function renderSound(def) {
   const fade = def.loop ? 1 : 0, total = Math.ceil((def.sec + fade) * RATE);
   const c = new OfflineAudioContext(2, total, RATE);
   const inp = c.createGain(), wet = c.createGain(), conv = c.createConvolver();
-  const irN = Math.floor(RATE * 2.6), ir = c.createBuffer(2, irN, RATE);
+  const irN = Math.floor(RATE * (def.ir || 2.6)), ir = c.createBuffer(2, irN, RATE);
   for (let ch = 0; ch < 2; ch++) {
     const a = ir.getChannelData(ch);
     let lp = 0;
@@ -870,6 +910,7 @@ export class BattleFX {
     this.smashT = -9;
     this.timers.length = 0;
     this.smog = 0;
+    this.clearSky = false;
     this.frags.length = 0;
     this.farT = 6;
     this.dome.set(0, null, null);
@@ -1043,6 +1084,126 @@ export class BattleFX {
     I.theme.duck(0.6 + 0.3 * k);
   }
 
+  // ---------------------------------------------------------------- удар с ПКМ
+  // Замах: снизу растёт рык, воздух свистит всё выше и обрывается ровно в миг удара. len — с до касания
+  superCharge(len) {
+    const A = this.A;
+    if (!A?.ctx || !(len > 0)) return;
+    const ctx = A.ctx, t = ctx.currentTime, end = t + len;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(0.55, end);
+    out.gain.setValueAtTime(0.55, end);
+    out.gain.exponentialRampToValueAtTime(0.0001, end + 0.05);
+    out.connect(A.master);
+    const saw = ctx.createOscillator(), sub = ctx.createOscillator();
+    saw.type = 'sawtooth';
+    saw.frequency.setValueAtTime(42, t);
+    saw.frequency.exponentialRampToValueAtTime(130, end);
+    sub.frequency.setValueAtTime(28, t);
+    sub.frequency.exponentialRampToValueAtTime(62, end);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.Q.value = 5;
+    lp.frequency.setValueAtTime(180, t);
+    lp.frequency.exponentialRampToValueAtTime(1600, end);
+    const air = ctx.createBufferSource();
+    air.buffer = A.noise; air.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.Q.value = 1.3;
+    bp.frequency.setValueAtTime(380, t);
+    bp.frequency.exponentialRampToValueAtTime(3400, end);
+    const ag = ctx.createGain();
+    ag.gain.value = 0.6;
+    saw.connect(lp).connect(out);
+    sub.connect(out);
+    air.connect(bp).connect(ag).connect(out);
+    for (const n of [saw, sub, air]) { n.start(t); n.stop(end + 0.1); }
+  }
+
+  // Замах: к кулаку стягивается воздух, свет вокруг него густеет. f 0..1 — доля замаха
+  superCoil(fist, f) {
+    const W = this.W;
+    // Вспышка редко и небольшая: в замедлении вспышки копятся, и белый кадр съедал весь замах
+    this.coilT = (this.coilT || 0) - this.inv.realDt;
+    if (this.coilT <= 0) {
+      this.coilT = 0.12;
+      W.effects.flash(fist, 3 + 7 * f);
+    }
+    W.sparks.burst(fist, 2 + Math.round(4 * f), { size: [0.12, 0.5], speed: 5 + 10 * f, life: [0.15, 0.4], color: f > 0.5 ? 0xd4e6ff : 0xffd9a0 });
+    // Искры летят к кулаку со всех сторон
+    for (let i = 0; i < 2; i++) {
+      _a.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+      _b.copy(fist).addScaledVector(_a, 2.5 + Math.random() * 3);
+      W.sparks.burst(_b, 1, { size: [0.15, 0.45], speed: 14 + 12 * f, life: [0.15, 0.25], color: 0xcfe2ff, dir: _a.clone().negate() });
+    }
+  }
+
+  // Удар с ПКМ вошёл. c 0.35..1 — заряд. Сверх обычного удара серии: белая вспышка, конус ударной волны
+  // вперёд кольцами одно за другим, сноп искр по ходу удара, у земли — пыль и вмятина, звук в несколько слоёв
+  superHit(point, dir, c, kin) {
+    const I = this.inv, W = this.W, A = this.A, P = I.player, k = clamp((c - 0.35) / 0.65, 0, 1);
+    const near = point.distanceTo(I.camera.position);
+    P.hitstop = Math.max(P.hitstop, 0.22 + 0.16 * k);
+    // Вспышка не заливает кадр: удар должен быть виден
+    W.effects.impactFX(1, point, 0.18 + 0.12 * k, 22 + 12 * k);
+    W.effects.flash(point, 45 + 35 * k);
+    const hold = P.hitstop * 0.85;
+    // Пока стоп-кадр: вокруг кулака — тонкое белое кольцо; кончился — воздух рвётся конусом вперёд
+    this.airRing(point, dir, 4, 0.35, 0.7, 0xffffff);
+    for (let i = 0; i < 5; i++) {
+      this.after(hold + i * 0.045, () => {
+        const at = point.clone().addScaledVector(dir, 3 + i * 7 * (1 + k));
+        // Камера не должна оказаться внутри кольца: белый лист закрыл бы удар
+        const R = Math.min((12 + i * 9) * (1 + 0.6 * k), Math.max(3, at.distanceTo(I.camera.position) * 0.75));
+        W.effects.shockwave(at, { type: 'disc', dir: dir.clone(), radius: R, life: 0.45 + i * 0.07, opacity: 0.75 - i * 0.12, color: i < 2 ? 0xffffff : 0xbcd8ff });
+      });
+    }
+    this.after(hold, () => {
+      W.effects.shockwave(point.clone(), { type: 'sphere', radius: Math.min(34 + 30 * k, near * 0.7), life: 0.5, opacity: 0.55, color: 0xa8ccff });
+      W.sparks.burst(point, Math.round(140 + 90 * k), { size: [0.35, 2], speed: 110 + 70 * k, life: [0.2, 1.1], color: 0xd6e8ff, dir: dir.clone() });
+      W.sparks.burst(point, 70, { size: [0.3, 1.4], speed: 55, life: [0.2, 0.8], color: 0xffc888 });
+      W.dust.burst(point, Math.round(16 + 12 * k), { size: [3, 11], speed: 45 + 35 * k, life: [0.6, 1.8], dir: dir.clone().multiplyScalar(0.95), color: 0xc4baaa });
+      this.airBlast(point, dir, 1);
+      // У земли: удар выбивает пыль кругом и оставляет вмятину
+      if (point.y < 700) {
+        const gy = W.city.groundHeightAt(point.x, point.z, point.y + 0.5);
+        if (point.y - gy < 30) {
+          _a.set(point.x, gy + 0.4, point.z);
+          W.effects.shockwave(_a.clone(), { type: 'ring', radius: 70 + 50 * k, life: 1.1, opacity: 0.8 });
+          W.dust.burst(_a, 30, { size: [5, 14], speed: 50 + 30 * k, life: [1, 2.6], flat: true });
+          W.effects.crater(_a.clone(), 8 + 6 * k);
+          W.impact?.(_a.clone(), 18 + 12 * k, 10 + 8 * k);
+        }
+      }
+      // Звук: треск воздуха, тяжёлый удар, раскат и провал низа
+      this.play('sonicBoom', { gain: 0.9 + 0.5 * k, rate: 1.15 });
+      this.play('bigBoom', { gain: 1.2 + 0.4 * k, rate: 0.7 });
+      this.play('smash', { gain: 0.8, rate: 0.8 });
+      A?.boom(0.8 + 0.5 * k);
+      A?.noiseBurst({ dur: 0.05, freq: 3500, type: 'highpass', gain: 0.9, attack: 0.0005 });
+      A?.tone({ dur: 1.1, from: 85, to: 22, gain: 0.9 });
+      A?.duckMusic(0.5, 0.2);
+    });
+    this.play('chainFinal', { gain: 0.8 + 0.3 * k, rate: 0.9 });
+    this.crashZoom(14 + 8 * k, 0.35 + 0.15 * k);
+    this.cineFor(1.4);
+    I.theme.duck(1);
+  }
+
+  // Цель уносит после удара с ПКМ: за ней рвётся воздух кольцами, хлопок уходит вслед
+  superRelease(point, dir, c, kin) {
+    const W = this.W, k = clamp((c - 0.35) / 0.65, 0, 1);
+    for (let i = 1; i <= 5; i++) {
+      this.after(i * 0.07, () => {
+        if (!kin.root.visible) return;
+        this.airRing(kin.c, dir, 22 + i * 10 * (1 + k), 0.5, 0.42 - i * 0.06, 0xd0e2ff);
+        if (i === 2) this.play('sonicBoom', { gain: 0.6 + 0.4 * k, rate: 0.9, pos: kin.c });
+      });
+    }
+    W.effects.ghost(kin.root);
+    W.sparks.burst(point, 60, { size: [0.3, 1.2], speed: 60, life: [0.2, 0.7], color: 0xcfe2ff, dir: dir.clone() });
+  }
+
   // Размен ударами лицом к лицу: всё вокруг отвечает на каждый удар
   brawlHit(point, dir, k = 1) {
     const I = this.inv, W = this.W, P = I.player;
@@ -1125,8 +1286,8 @@ export class BattleFX {
     }
   }
 
-  // Тело врезалось в землю или стену: воронка, кольцо, стена пыли
-  crash(point, k) {
+  // Тело врезалось в землю или стену: воронка, кольцо, стена пыли. silent — без удара в звуке
+  crash(point, k, silent = false) {
     const I = this.inv, W = this.W;
     const gy = W.city.groundHeightAt(point.x, point.z, point.y + 0.5);
     const onGround = point.y - gy < 3;
@@ -1140,8 +1301,10 @@ export class BattleFX {
     W.effects.flash(point, 12 + 30 * k);
     W.effects.impactFX(0.3 + 0.7 * k, point, 0.16 * k, 6 + 10 * k);
     W.impact?.(point, 14 + 40 * k, 18 + 34 * k);
-    this.play('slam', { gain: 0.5 + 0.5 * k, pos: point }) || W.audio?.boom(0.35 + 0.5 * k, point);
-    W.audio?.crumble(0.2 + 0.4 * k, 'concrete', point);
+    if (!silent) {
+      this.play('slam', { gain: 0.5 + 0.5 * k, pos: point }) || W.audio?.boom(0.35 + 0.5 * k, point);
+      W.audio?.crumble(0.2 + 0.4 * k, 'concrete', point);
+    }
     I.theme.duck(0.5 * k);
     this.crashZoom(3 + 7 * k);
     if (k > 0.45 && onGround) this.smokeAt(point.clone().setY(gy), 0.8);
@@ -1194,7 +1357,9 @@ export class BattleFX {
     _a.set(point.x, gy + 1, point.z);
     W.effects.shockwave(_a.clone(), { type: 'ring', radius: 40 + 90 * k, life: 1.3, opacity: 0.6 });
     W.dust.burst(_a, Math.round(30 + 50 * k), { size: [10, 26], speed: 32 + 34 * k, life: [3, 7], flat: true });
-    this.play('slam', { gain: 0.45 + 0.55 * k, pos: _a.clone(), rate: 0.86 });
+    // Под падающим кораблём дома рушатся без ударов: слышно только само падение
+    const S = I.ship, underShip = S && (S.state === 'falling' || S.state === 'crash') && _a.distanceTo(S.group.position) < 1500;
+    if (!underShip) this.play('slam', { gain: 0.45 + 0.55 * k, pos: _a.clone(), rate: 0.86 });
     if (_a.distanceTo(I.camera.position) < 500) I.theme.duck(0.4 * k);
     this.smokeAt(_a.clone(), 0.7 + 0.5 * k);
   }
@@ -1273,7 +1438,11 @@ export class BattleFX {
     this.slowK += (slowT - this.slowK) * (1 - Math.exp(-(slowT > this.slowK ? 12 : 5) * realDt));
 
     if (I.pool) {
-      this.ribHero.update(realDt, I.heroC, P.driven || P.knockT > 0 ? Math.max(P.speed, 200) : P.speed, cam);
+      // У сцен со своим шлейфом (комбо, последний таран корабля) белая струя не нужна: вдали от Земли она ещё и расползается в лист
+      // У сцен со своим шлейфом (комбо, последний таран корабля) белая струя не нужна: вдали от Земли она ещё и расползается в лист
+      const ownTrail = P.driven === I.shipRun.drive || (P.driven === I.combo.drive && I.combo.streak.count > 0);
+      if (ownTrail) { if (this.ribHero.mesh.visible) this.ribHero.clear(); }
+      else this.ribHero.update(realDt, I.heroC, P.driven || P.knockT > 0 ? Math.max(P.speed, 200) : P.speed, cam);
       if (X.root.visible) {
         this.ribXarg.update(realDt, X.c, X.vel.length(), cam);
         this.arcXarg.update(realDt, X.c, X.vel.length(), cam, Math.tan(I.camera.fov * Math.PI / 360));
@@ -1370,7 +1539,8 @@ export class BattleFX {
   // Всё это видно и слышно вдали от героя, но не отвлекает управление
   updateCity(dt, realDt, fight, lost, low) {
     const I = this.inv, W = this.W, cam = I.camera.position;
-    const want = fight ? 0.34 + 0.66 * smoothstep(0, 40, lost) : 0;
+    // Финал прибирает небо (clearSky): дым и пепел уходят, видно флот
+    const want = fight && !this.clearSky ? 0.34 + 0.66 * smoothstep(0, 40, lost) : 0;
     this.smog += (want - this.smog) * Math.min(1, realDt * (fight ? 0.14 : 0.5));
     // Корабль лежит: ему гудеть больше нечем
     this.setLoop('warBed', fight && I.endT === null && !I.shipDown ? low * (0.16 + 0.42 * this.smog) : 0, 1.2);
@@ -1394,7 +1564,7 @@ export class BattleFX {
         this.frags.splice(i, 1);
       }
     }
-    if (!fight || low < 0.05) return;
+    if (!fight || low < 0.05 || this.clearSky) return;
     // Клочья пыли висят над улицами: дальше сорока метров картинка уже не чистая
     this.hazeT -= realDt;
     if (this.hazeT <= 0) {

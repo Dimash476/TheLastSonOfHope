@@ -7,8 +7,10 @@ import { groundHeight } from '../world/layout.js';
 // Людей не ранит — только пугает. Все тяжёлые эффекты — с частотой ~8 раз в секунду.
 // Z + ЛКМ — усиление, пока держишь: плотный красный поток извивается и бьёт сильнее, звук грубее и плотнее.
 
-const RANGE = 1200;
-const STEP = 2.0;
+const RANGE = 3000;        // луч героя
+const XARG_RANGE = 1200;   // луч генерала
+const STEP = 2.0;          // шаг поиска препятствия у глаз; дальше он растёт (STEP_GROW на метр), иначе 3 км не по карману
+const STEP_GROW = 0.004;
 const DPS = 650;          // урон по зданию в секунду
 const CAR_DPS = 260;
 const CHARGE_T = 0.85;    // накопление энергии, с
@@ -26,6 +28,7 @@ export class EyeLaser {
   // orange — луч героя: обычный оранжевый, усиленный красный. Без него — раскалённо-белый луч генерала
   constructor(scene, world, { orange = false } = {}) {
     this.world = world;
+    this.range = orange ? RANGE : XARG_RANGE;
     this.hue = orange
       ? { g: [0.3, 1.1], b: [0.05, 0.15], glow: [3, 0.7, 0.06] }
       : { g: [0.35, 1.9], b: [0.2, 1.4], glow: [3, 0.25, 0.12] };
@@ -119,8 +122,9 @@ export class EyeLaser {
   // Ищем первое препятствие вдоль луча
   trace(origin, dir) {
     const W = this.world, city = W.city;
-    let dist = RANGE, seg = null, ground = false;
-    for (let d = 1.5; d < RANGE; d += STEP) {
+    const range = this.range, grow = range > XARG_RANGE ? STEP_GROW : 0;
+    let dist = range, seg = null, ground = false;
+    for (let d = 1.5; d < range; d += STEP + d * grow) {
       _v.copy(origin).addScaledVector(dir, d);
       const s = city.segAt(_v, 0.3);
       if (s) { dist = d; seg = s; break; }
@@ -200,8 +204,8 @@ export class EyeLaser {
       W.sparks.burst(Math.random() < 0.5 ? eL : eR, 1, { size: [0.03, 0.08], speed: 1.5, life: [0.08, 0.2], color: 0xff5030, gravity: 0 });
     }
     if (this.lit && this.front === 0) W.effects.flash?.(mid, 3);
-    // Фронт луча летит к цели
-    this.front = this.lit ? this.front + 900 * dt : this.front;
+    // Фронт луча летит к цели; у героя разгоняется: вблизи как раньше, до 3 км — за секунду
+    this.front = this.lit ? this.front + (900 + (this.range > XARG_RANGE ? 2 * this.front : 0)) * dt : this.front;
     const reach = Math.min(res.dist, Math.max(this.front, 0.1));
     const arrived = this.lit && this.front >= res.dist;
 
@@ -248,7 +252,8 @@ export class EyeLaser {
         W.sparks.burst(_v2.copy(mid).addScaledVector(dir, a * a * near), 1, { size: [0.03, 0.1 + 0.08 * B], speed: 5 + 7 * B, life: [0.08, 0.28], color: 0xff2a12, gravity: 0 });
       }
     }
-    const hs = Math.min(3, 0.25 + res.dist * 0.004) * (0.3 + 0.7 * P) * (1 + 1.1 * B);
+    // glowK — сцена может ужать свечение в точке попадания, когда камера рядом с ней
+    const hs = Math.min(3, 0.25 + res.dist * 0.004) * (0.3 + 0.7 * P) * (1 + 1.1 * B) * (this.glowK ?? 1);
     this.hitGlow.material.color.setRGB(5 + 3 * B, 1.6 - 1.1 * B, 0.7 - 0.5 * B);
     this.hitHalo.material.color.setRGB(2.5 + 1.5 * B, 0.3 - 0.22 * B, 0.1 - 0.07 * B);
     this.hitHalo.material.opacity = 0.35 + 0.3 * B;
@@ -256,8 +261,8 @@ export class EyeLaser {
     this.hitGlow.scale.setScalar(hs * (0.8 + 0.3 * Math.random()));
     this.hitHalo.position.copy(this.hit);
     this.hitHalo.scale.setScalar(hs * 2.6);
-    this.hitGlow.visible = this.hitHalo.visible = beamOn && arrived && res.dist < RANGE - 1;
-    if (!arrived || res.dist >= RANGE - 1) return;
+    this.hitGlow.visible = this.hitHalo.visible = beamOn && arrived && res.dist < this.range - 1;
+    if (!arrived || res.dist >= this.range - 1) return;
 
     // ---- воздействие
     const p = this.hit.clone();
@@ -266,7 +271,7 @@ export class EyeLaser {
     if (res.seg) {
       if (this.accSeg !== res.seg) { this.accSeg = res.seg; this.acc = 0; }
       this.acc += DPS * dmg * dt;
-    } else if (res.boss) W.boss.takeHit(DPS * 0.5 * dmg * dt, p, dir, 'laser', W.boss.rayHit(this.hit.clone().addScaledVector(dir, -3), dir, 6)?.cap);
+    } else if (res.boss) W.boss.takeHit(DPS * 0.5 * dmg * dt, p, dir, 'laser', W.boss.rayHit(this.hit.clone().addScaledVector(dir, -3), dir, 6)?.cap, B);
     else if (res.car) W.traffic.damageCar(res.car, CAR_DPS * dmg * dt);
     else if (res.heli && P > 0.5) W.air.crashHeli(dir.clone().multiplyScalar(15));
 

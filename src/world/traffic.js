@@ -12,6 +12,7 @@ const _q = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 const _one = new THREE.Vector3(1, 1, 1);
+const ICE = new THREE.Color(0xd4ecff), _ice = new THREE.Color();   // иней от холодного дыхания
 const UP = new THREE.Vector3(0, 1, 0);
 
 // Машины: ездят по дорогам вокруг игрока, их можно сбить, поднять и бросить.
@@ -97,6 +98,7 @@ export class Traffic {
       car.hp = car.type === 'bus' ? 220 : 100;
       car.dead = false;
       car.burn = null;
+      car.iceT = 0;
       car.heading = Math.atan2(car.dir[0], car.dir[1]);
       car.mesh.setColorAt(car.slot, car.color);
       car.mesh.instanceColor.needsUpdate = true;
@@ -202,6 +204,23 @@ export class Traffic {
     return best;
   }
 
+  // Холодное дыхание: машины в конусе (o, d, длина len, раскрытие spread) встают в инее на time секунд
+  freezeCone(o, d, len, spread, time) {
+    for (const car of this.cars) {
+      if (car.state !== 'drive' || car.hp <= 0) continue;
+      const along = _v.set(car.pos.x - o.x, car.pos.y + 1 - o.y, car.pos.z - o.z).dot(d);
+      if (along < 0 || along > len + 3) continue;
+      if (_v.addScaledVector(d, -along).length() > 2.5 + along * spread) continue;
+      if (!(car.iceT > 0)) {
+        car.mesh.setColorAt(car.slot, _ice.copy(car.color).lerp(ICE, 0.75));
+        car.mesh.instanceColor.needsUpdate = true;
+        this.world.sparks.burst(_v.copy(car.pos).setY(car.pos.y + 1.2), 6, { size: [0.08, 0.22], speed: 2.5, life: [0.3, 0.8], color: 0xdaf2ff });
+      }
+      car.iceT = Math.max(car.iceT || 0, time);
+      car.wait = Math.max(car.wait || 0, time);
+    }
+  }
+
   // Герой выставил ладонь: машина встаёт как вкопанная, постоит и поедет дальше
   stopCar(car) {
     car.wait = 5 + Math.random() * 2;
@@ -262,6 +281,8 @@ export class Traffic {
         // Остановлена ладонью героя — стоит, потом трогается
         if (car.wait > 0) car.wait -= dt;
         else car.progress += car.speed * dt;
+        // Иней от холодного дыхания сходит, кузов снова своего цвета
+        if (car.iceT > 0 && (car.iceT -= dt) <= 0 && car.hp > 0 && !car.burn) { car.mesh.setColorAt(car.slot, car.color); car.mesh.instanceColor.needsUpdate = true; }
         if (car.progress >= CITY.block) {
           car.node = [car.node[0] + car.dir[0], car.node[1] + car.dir[1]];
           car.progress -= CITY.block;

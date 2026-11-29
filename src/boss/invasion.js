@@ -7,6 +7,8 @@ import { Chain } from './chain.js';
 import { Seize } from './seize.js';
 import { Finale } from './finale.js';
 import { Story } from './story.js';
+import { Combo } from './combo.js';
+import { ShipRun } from './shiprun.js';
 import { Parley } from './parley.js';
 import { Raid, RAIDERS } from './raid.js';
 import { BattleTheme } from './theme.js';
@@ -34,6 +36,9 @@ const HERO_HP = 500;    // в этом режиме герой держит вп
 const UP = new THREE.Vector3(0, 1, 0);
 const _p = new THREE.Vector3(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _r = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+// Холодное дыхание действует на врага только в этих состояниях: в сценах, захватах и сериях — нет
+const SOLDIER_COLD = ['fight', 'combo', 'lunge', 'sdive', 'shoulder', 'raid'];
+const XARG_COLD = ['neutral', 'guard', 'evade', 'recover', 'regain', 'laser', 'heavy', 'dive', 'shoulder'];
 const ARENA_R = 620;    // м от центра города: ближе этого бой никуда не тянем
 // Бросок во вступлении: полёт, удары о землю, лежит, поднимается (с)
 const FLUNG = {
@@ -89,6 +94,8 @@ export class Invasion {
     this.finale = new Finale(this);
     this.parley = new Parley(this);
     this.story = new Story(this);
+    this.combo = new Combo(this);
+    this.shipRun = new ShipRun(this);
     this.raid = new Raid(this);
     this.theme = new BattleTheme(world.audio);
     this.soldiers = [];
@@ -143,6 +150,7 @@ export class Invasion {
     this.active = true;
     this.ended = false;
     this.time = 0;
+    this.thawAll();
     this.fightLen = null;
     this.stage = 'warn';
     this.stageT = 0;
@@ -170,6 +178,8 @@ export class Invasion {
     this.duelT = null;
     this.pendingClimb = false;
     this.ramCd = 0;
+    this.shipRunT = 0;
+    this.shipAim = false;   // взгляд героя упирается в корабль (заход на таран)
     this.boltCd = 0;
     this.assistT = 0;
     this.assistKin = null;
@@ -206,10 +216,14 @@ export class Invasion {
     P.downK = 0;
     this.camRig.focus = this.focus;
     this.camRig.shot = null;
+    this.hideHole = true;
     this.chain.reset();
     this.seize.reset();
     this.finale.reset();
     this.story.reset();
+    this.combo.reset();
+    this.combo.clearScars();
+    this.shipRun.reset();
     this.raid.reset();
     this.bolts.clear();
     this.parley.cancel();
@@ -240,6 +254,8 @@ export class Invasion {
   stop() {
     const P = this.player;
     this.active = false;
+    this.hideHole = false;
+    this.thawAll();
     this.world.boss = null;
     this.theme.stop();
     this.ship.hide();
@@ -250,6 +266,9 @@ export class Invasion {
     this.seize.reset();
     this.finale.reset();
     this.story.stop();
+    this.combo.reset();
+    this.combo.clearScars();
+    this.shipRun.reset();
     this.raid.reset();
     this.parley.cancel();
     P.punchLen = undefined;
@@ -514,8 +533,17 @@ export class Invasion {
     }
   }
 
+  // L — перемотка для проверки: сразу к дуэли с генералом, вступление, переговоры, разгром и волна пропускаются
+  skipToDuel() {
+    if (!this.active || this.ended || !this.pool || !this.xarg || !this.xarg.alive || this.stage === 'duel' || this.stage === 'badend' || this.finale.on) return false;
+    if (!this.fightOn) this.startFight();
+    this.beginDuel();
+    return true;
+  }
+
   beginDuel() {
     const X = this.xarg;
+    this.combo.reset();
     this.chain.end();
     if (this.seize.kin) this.seize.abort();
     this.setStage('duel');
@@ -543,7 +571,7 @@ export class Invasion {
     }
   }
 
-  // Генерал убит. Сцена сама скажет, когда показать итог
+  // Генерал повержен (жив, но драться больше не может). Сцена сама скажет, когда показать итог
   onXargDown(dir) {
     if (this.endT !== null) return;
     this.finishIn(true, 999);
@@ -556,7 +584,7 @@ export class Invasion {
   onShipDown() {
     this.shipDown = true;
     this.shipLeaveT = null;
-    this.slowFor(0.4, 1.3);
+    // Корабль гибнет на таране: героя не замедляем, он пролетает насквозь на полном ходу
     this.fx.cineFor(5);
     this.fx.crashZoom(8, 0.5);
     if (this.stage === 'duel' && this.xarg.alive) this.say('Четыре тысячи моих солдат. Ты заплатишь за каждого.', 4, true);
@@ -578,12 +606,22 @@ export class Invasion {
     return dir.addScaledVector(_r, clamp((r - ARENA_R) / 800, 0, 1) * k).normalize();
   }
 
-  // Герой таранит корабль: уже в пролёте сквозь корпус или борт впереди ближе, чем полсекунды пути
+  // Флот ушёл через чёрную дыру, и что-то пошло не так: с этого мига она висит над Землёй и коллапсирует.
+  // До этого во Вторжении дыры нет (hideHole читает setCosmos в main.js)
+  openHole() {
+    const WH = this.world.wormhole;
+    this.hideHole = false;
+    if (!WH) return;
+    WH.black.off = false;
+    WH.unlock(true);
+  }
+
+  // Герой таранит корабль: уже в пролёте сквозь корпус или борт впереди ближе, чем секунда пути.
+  // Весь заход (и ещё 1,5 с после выхода из корпуса, даже если корабль уже падает) десант не задевает
   ramsShip(sp) {
     const S = this.ship;
-    if (S.state !== 'hover') return false;
-    if (S.passT > 0) return true;
-    return !!S.rayHit(this.heroC, _v2.copy(this.player.vel).divideScalar(sp), sp * 0.5);
+    if (S.passT > 0 || (S.state === 'hover' && S.rayHit(this.heroC, _v2.copy(this.player.vel).divideScalar(sp), sp))) this.shipRunT = 1.5;
+    return this.shipRunT > 0;
   }
 
   // Герой на скорости прошёл сквозь здание
@@ -621,13 +659,13 @@ export class Invasion {
     const lost = this.world.city.destroyed - this.destroyed0;
     const stats = `Бой длился ${m}:${String(s).padStart(2, '0')} · разрушено зданий: ${lost}`;
     const after = this.shipDown
-      ? 'Корабль лежит в руинах центрального парка. Десанту больше некуда возвращаться.'
-      : 'Корабль ушёл на орбиту. Они знают, где ты живёшь, и они вернутся.';
+      ? 'Корабль вторжения лежит в руинах центрального парка. Флот знает, где ты живёшь, и он вернётся.'
+      : 'Корабль вторжения ушёл вместе с флотом. Они знают, где ты живёшь, и они вернутся.';
     if (this.endBad) this.onEnd?.(false, 'НАМЕСТНИК', 'Земля стала колонией Ксаррона. Города больше нет, зато ты теперь здесь главный.');
     else if (this.endWin) {
-      // Победа открывает путь к Ксаррону: чёрная дыра начнёт коллапсировать
-      this.world.wormhole?.unlock();
-      this.onEnd?.(true, 'ЗЕМЛЯ ВЫСТОЯЛА', `Ксарг мёртв. ${after} ${stats}`);
+      // Победа открывает путь к Ксаррону: дыра уже над городом (флот ушёл через неё) или появляется сейчас, если отлёт пропущен
+      this.openHole();
+      this.onEnd?.(true, 'ЗЕМЛЯ ВЫСТОЯЛА', `Ксарг повержен и ушёл с флотом. ${after} ${stats}`);
     }
     else this.onEnd?.(false, 'ГЕРОЙ ПОВЕРЖЕН', `Ксарг оказался сильнее, и город остался без защиты. ${stats}`);
   }
@@ -637,7 +675,7 @@ export class Invasion {
   hurtHero(amount, knock, cont = false, minGap = 0.12) {
     if (!this.active || this.ended || this.heroDown || !this.fightOn || this.finale.on) return;
     const P = this.player, W = this.world;
-    if (P.driven === this.seize.driven || (P.driven === this.chain.driven && this.chain.safe)) return;   // в серии и в захвате его не поймать
+    if (P.driven === this.seize.driven || (P.driven === this.chain.driven && this.chain.safe) || P.driven === this.combo.drive || P.driven === this.shipRun.drive) return;   // в серии, захвате, комбо и сцене тарана его не поймать
     if (!cont && this.time - this.lastHurt < minGap) return;
     this.heroHP = Math.max(0, this.heroHP - amount);
     this.lastHurtAny = this.time;
@@ -649,8 +687,8 @@ export class Invasion {
     }
     // Сбили на первом ударе: он сорвался
     if (knock && this.chain.kin && !this.chain.safe) this.chain.end();
-    // Пока идёт серия, героя можно задеть, но не сбить с неё
-    if (knock && !this.chain.active) {
+    // Пока идёт серия, героя можно задеть, но не сбить с неё. На заходе на корабль тоже: таран не прерывается
+    if (knock && !this.chain.active && !(this.shipRunT > 0 && P.speed > 140)) {
       const sp = knock.length();
       if (sp > 100) this.arenaDir(knock);
       P.vel.copy(knock);
@@ -799,16 +837,11 @@ export class Invasion {
     if (X) X.cd.grab = Math.max(X.cd.grab, 4);
   }
 
-  // Герой летит на скорости: десант может ранить, но не остановить и не сбить
-  fastHero() {
-    const P = this.player;
-    return P.speed > 140 && P.knockT <= 0 && !P.driven && !P.captured;
-  }
-
+  // Десант может ранить героя, но не остановить и не сбить, на любой скорости
   meleeHit(kin, dmg, knockSpeed) {
     const P = this.player;
     if (P.dashT > 0) { this.onDodge(kin); return; }
-    const knock = kin.kind === 'soldier' && this.fastHero() ? null : _v.copy(kin.aim).setY(Math.max(kin.aim.y, 0.15)).normalize().multiplyScalar(knockSpeed).clone();
+    const knock = kin.kind === 'soldier' ? null : _v.copy(kin.aim).setY(Math.max(kin.aim.y, 0.15)).normalize().multiplyScalar(knockSpeed).clone();
     this.hurtHero(dmg, knock);
     this.fx.thud(0.7);
   }
@@ -926,9 +959,97 @@ export class Invasion {
     return this.ship.rayHit(origin, dir, bd) || best;
   }
 
-  takeHit(amount, point, dir, kind, cap) {
+  // boost — усиление луча (Z+ЛКМ), 0..1. По генералу усиленный луч бьёт втрое сильнее простого
+  // (в laser.js усиление уже даёт ×1,6, здесь добавляем до ×3)
+  takeHit(amount, point, dir, kind, cap, boost = 0) {
     if (!cap) return;
-    cap.receive('laser', (amount / 325) * (cap.kind === 'general' ? 0.36 : 1), point, dir);
+    cap.receive('laser', (amount / 325) * (cap.kind === 'general' ? 0.36 * (1 + (3 / 1.6 - 1) * boost) : 1), point, dir);
+  }
+
+  // Холодное дыхание героя (Y, с ЛКМ — метель). Десант в конусе вязнет, метель вмораживает его в лёд на ~2 с.
+  // Генерала холод только замедляет, метель сковывает его на миг (не чаще раза в 3 с). Сцены боя дыхание не трогает
+  chill(o, d, len, spread, boost, dt) {
+    if (!this.pool || !this.fightOn || this.raid.scene || this.story.busy || this.finale.on || this.heroDown) return;
+    this.each((k) => {
+      const gen = k.kind === 'general';
+      if (!(gen ? XARG_COLD : SOLDIER_COLD).includes(k.state)) return;
+      const along = _v.subVectors(k.c, o).dot(d);
+      if (along < 0 || along > len + 2) return;
+      if (_v.addScaledVector(d, -along).length() > 1.6 + along * spread) return;
+      k.chill = Math.min(1, (k.chill || 0) + dt * (gen ? 1.5 + 3 * boost : 3 + 8 * boost));
+      if (boost > 0.6 && k.chill >= 1 && !(k.frozenT > 0) && !(gen && k.iceCd > 0)) {
+        k.frozenT = gen ? 0.7 : 2.2;
+        if (gen) k.iceCd = 3;
+        this.iceShell(k);
+      }
+      // Мороз жжёт слабо: это не лазер
+      k.receive('laser', dt * (gen ? 0.08 : 0.12) * (1 + 2 * boost), k.c.clone().addScaledVector(d, -0.4), d.clone());
+    });
+  }
+
+  // Ход врага с поправкой на холод: во льду почти стоит, в инее вязнет
+  coldDt(k, dt) {
+    if (k.iceCd > 0) k.iceCd -= dt;
+    if (!(k.chill > 0)) return dt;
+    if (k.kind === 'general' && !XARG_COLD.includes(k.state)) { k.chill = k.frozenT = 0; return dt; }
+    if (k.frozenT > 0) {
+      k.frozenT -= dt;
+      if (k.frozenT <= 0) this.shatter(k);
+      else return dt * 0.02;
+    }
+    k.chill = Math.max(0, k.chill - dt * 0.6);
+    return dt * (1 - (k.kind === 'general' ? 0.4 : 0.6) * k.chill);
+  }
+
+  // Ледяная корка вокруг вмороженного: полупрозрачный кристалл, уходит вместе с ним
+  iceShell(k) {
+    if (!this.ice) {
+      const geo = new THREE.IcosahedronGeometry(1, 1);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xcfeaff, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.55, flatShading: true, depthWrite: false, emissive: 0x4a7a9a, emissiveIntensity: 0.25 });
+      this.ice = [];
+      for (let i = 0; i < 8; i++) {
+        const m = new THREE.Mesh(geo, mat);
+        m.visible = false;
+        this.scene.add(m);
+        this.ice.push(m);
+      }
+    }
+    const m = this.ice.find((x) => !x.visible || x.userData.k === k) || this.ice[0];
+    m.userData.k = k;
+    m.visible = true;
+    m.scale.set(1.3, 1.9, 1.3).multiplyScalar(k.kind === 'general' ? 1.15 : 1);
+    m.rotation.set(Math.random() * 0.4, Math.random() * 6.3, Math.random() * 0.4);
+    m.position.copy(k.c);
+    const A = this.world.audio;
+    if (A?.ctx) A.noiseBurst({ dur: 0.5, freq: 5200, sweepTo: 2400, type: 'bandpass', q: 1.5, gain: 0.22, dest: A.out(k.c) });
+    this.world.sparks.burst(k.c, 18, { size: [0.08, 0.25], speed: 6, life: [0.3, 0.8], color: 0xdaf2ff });
+  }
+
+  shatter(k) {
+    k.frozenT = 0;
+    const m = this.ice?.find((x) => x.visible && x.userData.k === k);
+    if (!m) return;
+    m.visible = false;
+    m.userData.k = null;
+    this.world.glass?.explode?.(k.c.clone(), 4, 10);
+    this.world.sparks.burst(k.c, 24, { size: [0.1, 0.3], speed: 10, life: [0.3, 0.9], color: 0xe6f6ff });
+    this.world.audio?.glass?.(0.6, k.c.clone());
+  }
+
+  thawAll() {
+    for (const k of this.soldiers) k.chill = k.frozenT = 0;
+    if (this.xarg) this.xarg.chill = this.xarg.frozenT = 0;
+    for (const m of this.ice || []) { m.visible = false; m.userData.k = null; }
+  }
+
+  iceTick() {
+    if (!this.ice) return;
+    for (const m of this.ice) {
+      if (!m.visible) continue;
+      const k = m.userData.k;
+      if (!k || !(k.frozenT > 0) || !k.root?.visible) { m.visible = false; if (k) k.frozenT = 0; m.userData.k = null; continue; }
+      m.position.copy(k.c);
+    }
   }
 
   // Схватить можно только оглушённого
@@ -1049,6 +1170,8 @@ export class Invasion {
       if (input.grab && Z.tryStart()) input.grab = false;
       if (input.spin) Z.tryStart(true);
     }
+    // ЛКМ с зажатой цифрой 1–3 — комбо (combo.js); нельзя сейчас — обычный удар
+    if (input.punch && input.combo && (!P.driven || P.driven === this.chain.driven) && this.combo.tryStart(input.combo)) input.punch = false;
     if (input.punch && (!P.driven || P.driven === this.chain.driven) && !P.captured && !P.held && this.chain.press(input)) input.punch = false;
     this.chain.tick(dt);
     this.recoverCd -= dt;
@@ -1066,7 +1189,7 @@ export class Invasion {
     const P = this.player, X = this.xarg, Z = this.seize, C = this.chain;
     const fly = input.boost && input.moveZ > 0, edge = fly && !this.flyHeld;
     this.flyHeld = fly;
-    if (!fly || this.heroDown || this.finale.on || this.story.lock || this.story.brawlOn || this.flung) return;
+    if (!fly || this.heroDown || this.finale.on || this.story.lock || this.story.brawlOn || this.flung || this.combo.on || this.shipRun.on) return;
     // Клавиши уже зажаты, а его только что ударили или схватили: миг держит, потом герой всё равно уходит
     if (P.captured === X && !X.opening && X.t > 0.35) X.breakFree();
     if (P.knockT > 0 && !P.captured && !P.driven && this.time - this.lastHurt > 0.25) P.knockT = 0;
@@ -1161,10 +1284,15 @@ export class Invasion {
     else if (X && (X.state === 'chain' || X.state === 'carry' || X.state === 'shoulder' || X.state === 'grab')) { target = X; want = 0.6; F.rate = 8; F.dist = 5.5; F.side = 1.2; }
     else if (this.fightOn && this.softLock && !this.heroDown && !this.seize.holding && this.muteT <= 0) {
       this.softT -= realDt;
+      const P = this.player;
       if (this.softT <= 0) {
         this.softT = 0.25;
+        // Заход на корабль или полёт на скорости: камера к десанту не тянется — курс героя идёт за камерой, и бойцы уводили его в сторону
+        this.shipAim = this.ship.state === 'hover' && !!this.ship.rayHit(this.heroC, this.camRig.direction, 5000);
         this.softKin = this.stage === 'duel' ? (X.alive && X.c.distanceTo(this.heroC) < 150 ? X : null) : this.findTarget(70);
       }
+      const rushing = !P.grounded && (P.speed > 100 || this.shipRunT > 0 || this.shipAim);
+      if (rushing && this.softKin && this.softKin.kind === 'soldier') this.softKin = null;
       if (this.softKin && this.softKin.alive) { target = this.softKin; want = 0.35; }
     }
     // Игрок сам ведёт мышью: камера к цели почти не тянет, чтобы не спорить с рукой
@@ -1206,11 +1334,12 @@ export class Invasion {
       this.bolts.update(dt, P);
       this.meleeSlots = 2;
       for (const s of this.soldiers) {
-        s.update(dt, P, cam);
+        s.update(this.coldDt(s, dt), P, cam);
         if (s.inMelee) this.meleeSlots--;
       }
       this.raid.update(dt);
-      this.xarg.update(dt, P, cam);
+      this.xarg.update(this.coldDt(this.xarg, dt), P, cam);
+      this.iceTick();
       if (this.xarg.knock > 0) this.ship.collide(this.xarg, this.prevXarg, dt);
       this.prevXarg.copy(this.xarg.pos);
       this.story.update(dt, realDt, input);
@@ -1218,6 +1347,8 @@ export class Invasion {
     this.fx.update(dt, realDt);
     this.stepStage(dt, realDt, input);
     this.chain.update(realDt);
+    this.combo.tick(realDt);
+    this.shipRun.tick(realDt);
     this.seize.update(realDt);
     this.finale.update(realDt);
     this.parley.update(realDt, input);
@@ -1235,19 +1366,21 @@ export class Invasion {
       }
       // Таран на скорости
       this.ramCd -= realDt;
+      this.shipRunT -= realDt;
       const sp = P.speed;
       if (sp > 140 && this.ramCd <= 0 && !P.driven && !P.captured && P.knockT <= 0) {
+        const shipRun = this.ramsShip(sp);
         this.each((k) => {
           // Того, кого несёт в руке, он не таранит
           if (k === this.seize.kin) return;
           // Оба шли на полном ходу навстречу: никто никого не пробил, столкнулись
-          const headOn = k === this.xarg && (k.state === 'shoulder' || k.state === 'grab' || (k.state === 'chain' && k.chainStep === 'rush')) && P.vel.dot(k.vel) < 0;
+          const headOn = !shipRun && k === this.xarg && (k.state === 'shoulder' || k.state === 'grab' || (k.state === 'chain' && k.chainStep === 'rush')) && P.vel.dot(k.vel) < 0;
           if (this.ramCd > 0 || k.c.distanceTo(this.heroC) > 2.6 + (sp + (headOn ? k.vel.length() : 0)) * realDt) return;
           // Он догнал героя сзади или уже обошёл: это не герой в него влетел
           _v.subVectors(k.c, this.heroC);
           if (_v.dot(P.vel) < 0 || _v.dot(P.vel) < _v.dot(k.vel)) return;
           // Таран идёт в корабль: десантник на пути не перехватывает удар, всё достаётся кораблю
-          if (k.kind === 'soldier' && this.ramsShip(sp)) return;
+          if (k.kind === 'soldier' && shipRun) return;
           if (headOn) { this.ramCd = 0.5; this.clash(k, true); return; }
           const dir = P.vel.clone().normalize();
           if (k.kind === 'soldier') {
@@ -1259,7 +1392,8 @@ export class Invasion {
           }
           this.ramCd = 0.5;
           k.receive('ram', clamp(sp / 900, 0, 1), k.c.clone(), dir);
-          P.vel.multiplyScalar(0.45);
+          // Генерал встал на пути к кораблю: сбит, а таран идёт дальше без потери скорости
+          if (!shipRun) P.vel.multiplyScalar(0.45);
         });
       }
     }

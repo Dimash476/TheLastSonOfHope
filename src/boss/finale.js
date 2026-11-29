@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { aimBlow, reelHit } from '../player/model.js';
 import { groundHeight, inRiver } from '../world/layout.js';
 import { clamp, damp, lerp, smoothstep } from '../utils.js';
+import { Fleet } from './fleet.js';
 
 // Конец боя. Это сцена, а не надпись: управление забрано, всё читается в кадре.
 //  strike  — последний удар вязнет во времени, музыка обрывается, слышно только сам удар;
@@ -9,9 +10,11 @@ import { clamp, damp, lerp, smoothstep } from '../utils.js';
 //  dust    — пыль и тишина;
 //  descend — герой спускается сквозь дым и встаёт на краю воронки;
 //  walk    — идёт к нему пешком;
-//  words   — генерал приподнимается и договаривает. Швы на доспехе гаснут вместе с ним;
+//  words   — генерал приподнимается и договаривает. Он повержен, но жив: швы на доспехе тускнеют;
 //  knee    — герой опускается на колено: сил больше нет;
-//  crane   — встаёт, камера поднимается и показывает, что осталось от города, и всё уходит в чёрное.
+//  depart  — в небе из прыжка выходят сотни кораблей Ксаррона, флагман встаёт над воронкой,
+//            генерал и уцелевший десант поднимаются к нему по колонне света, и флот уходит;
+//  crane   — камера поднимается и показывает, что осталось от города, и всё уходит в чёрное.
 
 const UP = new THREE.Vector3(0, 1, 0);
 const RUBBLE = new THREE.Color(0x6a635c);
@@ -26,7 +29,7 @@ const LIE = Math.PI / 2 * 0.98, PROPPED = 1.0;
 
 // [с какой секунды, текст, сколько висит]
 const WORDS = [
-  [0.7, 'Сорок кораблей… Они всё равно придут.', 4],
+  [0.7, 'Ты видел один корабль… Их сотни.', 4],
   [5.4, 'Пусть приходят.', 2.4],
   [8.4, 'Ты мог… стоять рядом со мной.', 3.2],
   [12, 'Сын Ксаррона…', 2.2],
@@ -48,6 +51,7 @@ export class Finale {
     this.side = new THREE.Vector3(1, 0, 0);
     this.strikeSide = new THREE.Vector3(1, 0, 0);
     this.rim = new THREE.Vector3(1, 0, 0);
+    this.holeDir = new THREE.Vector3(0, 0, -1);
     this.from = new THREE.Vector3();
     this.to = new THREE.Vector3();
     this.heroFrom = new THREE.Vector3();
@@ -62,6 +66,10 @@ export class Finale {
     this.driven = () => this.drive();
     this.state = null;
     this.t = 0;
+    this.fleet = new Fleet(inv.scene, inv.ship, inv.world);
+    this.left = new THREE.Vector3();
+    this.carryQ = new THREE.Quaternion();
+    this.crew = [];
   }
 
   get on() { return !!this.state; }
@@ -80,6 +88,19 @@ export class Finale {
       if (I.xarg) I.xarg.anim.prop = 0;
       for (const m of I.world.effects.craters) m.material.color.setScalar(1);
     }
+    this.fleet.hide();
+    I.boardTo = null;
+    I.fx.clearSky = false;
+    I.world.fire.smokeK = 1;
+    for (const c of this.crew) {
+      const k = c.s;
+      k.poseQ = null;
+      k.slamming = false;
+      k.anim.bearL = k.anim.bearR = 0;
+      if (k.state === 'held') { k.state = 'gone'; k.root.visible = false; }
+    }
+    this.crew = [];
+    if (I.xarg) I.xarg.anim.carried = 0;
     this.calm(false);
     this.state = null;
     this.$fade?.classList.remove('on');
@@ -112,7 +133,7 @@ export class Finale {
     St.radioT = 0;
     St.radioQ.length = 0;
     St.$radio.classList.add('hidden');
-    // Он уже мёртв: недосказанное в бою не должно всплыть поверх сцены
+    // Бой окончен: недосказанное в бою не должно всплыть поверх сцены
     I.subQ.length = 0;
     I.subT = 0;
     I.el.sub.classList.add('hidden');
@@ -433,7 +454,8 @@ export class Finale {
     if (this.state === 'init') this.start();
     this.t += realDt;
     if (I.camRig.shot !== S) I.camRig.shot = S;
-    if (['descend', 'walk', 'words', 'knee', 'crane'].includes(this.state)) this.ambient(realDt);
+    if (['descend', 'walk', 'words', 'knee', 'depart', 'crane'].includes(this.state)) this.ambient(realDt);
+    this.fleet.update(realDt);
     switch (this.state) {
       case 'strike': this.strikeFrame(realDt); break;
       case 'fall': this.fallFrame(); break;
@@ -442,6 +464,7 @@ export class Finale {
       case 'walk': this.walkFrame(); break;
       case 'words': this.wordsFrame(); break;
       case 'knee': this.kneeFrame(); break;
+      case 'depart': this.departFrame(); break;
       case 'crane': this.craneFrame(); break;
       default:
     }
@@ -526,7 +549,7 @@ export class Finale {
     this.tilt = lerp(lerp(LIE, PROPPED, up), LIE, down);
     X.anim.prop = up * (1 - down);
     this.placeBody();
-    X.model.setRage(0.8 * (1 - smoothstep(11.8, 14.8, t)));
+    X.model.setRage(0.8 - 0.55 * smoothstep(11.8, 14.8, t));
     headOf(X.model, X.c, _b);
     headOf(P.model, I.heroC, _c);
     _d.subVectors(_c, _b).normalize();
@@ -554,7 +577,6 @@ export class Finale {
     const I = this.inv;
     I.player.landT = 6.2;
     this.camA = Math.atan2(this.side.z, this.side.x) + 0.5;
-    this.pickCrane();
     I.theme.shot('victory', undefined, 0.95);
     I.fx.after(1.2, () => I.story.radio('ШТАБ: Всем постам. Цель упала. Повторяю, цель упала.', 4.5));
     this.go('knee');
@@ -566,15 +588,272 @@ export class Finale {
     S.pos.set(_a.x + Math.cos(a) * 6.2, to.y + 1, _a.z + Math.sin(a) * 6.2);
     S.look.copy(_a).addScaledVector(UP, 0.7);
     S.fov = 38;
-    if (this.t > 6) this.startCrane();
+    if (this.t > 6) this.startDepart();
   }
 
   startCrane() {
     const I = this.inv, P = I.player;
     P.lockDir.copy(this.rim);
-    if (!I.shipDown) I.shipLeaveT = 0.5;
-    I.story.radio(I.shipDown ? 'ШТАБ: Корабль лежит в парке. Кто-нибудь его видит? …Он стоит. Повторяю, он ещё стоит.' : 'ШТАБ: Корабль уходит. Кто-нибудь его видит? …Он стоит. Повторяю, он ещё стоит.', 7);
+    this.pickCrane();
+    I.story.radio('ШТАБ: Они ушли. Все до одного. Кто-нибудь его видит? …Он стоит. Повторяю, он ещё стоит.', 7);
     this.go('crane');
+  }
+
+  // ---------------------------------------------------------------- отлёт
+  // ~46 с, восемь планов:
+  //  0–5.5    небо: дым ушёл, корабль за кораблём выходит из прыжка над городом, герой смотрит вверх;
+  //  5.5–12.5 флагман: огромный, проходит над камерой и встаёт над воронкой;
+  //  12.5–15.5 брюхо закрывает небо, створки ангара расходятся, колонна света падает до земли;
+  //  15.5–19  четверо десантников падают по колонне и встают вокруг генерала;
+  //  19–25    двое закидывают его руки себе на плечи и поднимают; он смотрит на героя и договаривает;
+  //  25–31.5  его несут вверх по колонне, со всего города к флагману поднимается уцелевший десант;
+  //  31.5–41  колонна втягивается, ангар закрывается, строй уходит в прыжок, последним — флагман;
+  //           в его вспышке над городом проступает чёрная дыра: они ушли через неё, и она осталась коллапсировать;
+  //  41–46    снизу из-за спины героя: он смотрит на дыру, по ней идут волны.
+  startDepart() {
+    const I = this.inv, F = this.fleet, W = I.world, P = I.player;
+    // Небо прибрано: дым и пепел боя ушли (смена плана это прячет), пожары почти не дымят
+    W.dust.clear();
+    for (const s of I.fx.columns) s.t = s.life;
+    I.fx.smog = 0;
+    I.fx.clearSky = true;
+    W.fire.smokeK = 0.08;
+    // Фонари у воронки бой давно снёс: снизу ничто не заслоняет брюхо флагмана
+    W.props?.lampsNear(this.to.x, this.to.z, 70, (L) => { L.alive = false; W.props.writeLamp(L); });
+    // Герой отходит от тела: за ним придут
+    this.heroAt.copy(this.to).addScaledVector(this.rim, 24);
+    this.heroAt.y = Math.max(0, groundHeight(this.heroAt.x, this.heroAt.z));
+    this.heroStop.copy(this.heroAt);
+    P.pos.copy(this.heroAt);
+    P.lockDir.copy(this.rim).negate();
+    P.landT = 0;
+    // Строй и флагман смотрят прочь от героя: уходя, флагман уменьшается у него перед глазами
+    F.begin(this.to, Math.atan2(-this.rim.x, -this.rim.z));
+    this.left.crossVectors(UP, this.rim).normalize();
+    this.carryQ.setFromAxisAngle(UP, Math.atan2(this.rim.x, this.rim.z));
+    I.fx.play('shipGroan', { gain: 0.8, rate: 0.6 });
+    for (let i = 0; i < 12; i++) I.fx.after(0.4 + Math.pow(Math.random(), 1.4) * 5, () => I.fx.play('sonicBoom', { gain: 0.12 + Math.random() * 0.22, rate: 0.7 + Math.random() * 0.4 }));
+    I.fx.after(2.5, () => I.story.radio('ШТАБ: Радары… Над городом сотни целей. Сотни! Они просто висят.', 5));
+    // Четверо, которые за ним придут: двое несут, двое прикрывают
+    const pool = [...I.soldiers].sort((a, b) => (b.alive ? 1 : 0) - (a.alive ? 1 : 0));
+    this.crew = pool.slice(0, 4).map((s, i) => {
+      s.state = 'held';
+      s.root.visible = false;
+      s.knock = 0;
+      s.downK = 0;
+      s.vel.set(0, 0, 0);
+      s.poseQ = this.carryQ.clone();
+      s.anim.bearL = s.anim.bearR = 0;
+      const land = this.to.clone();
+      if (i === 0) land.addScaledVector(this.left, 2.4);
+      else if (i === 1) land.addScaledVector(this.left, -2.4);
+      else land.addScaledVector(this.rim, -3.2).addScaledVector(this.left, i === 2 ? 1.6 : -1.6);
+      land.y = Math.max(0, groundHeight(land.x, land.z));
+      return { s, land, from: new THREE.Vector3(), t0: 15.5 + i * 0.22, landed: false };
+    });
+    this.cue = {};
+    this.go('depart');
+  }
+
+  // Один раз за сцену
+  once(key) {
+    if (this.cue[key]) return false;
+    this.cue[key] = true;
+    return true;
+  }
+
+  // Уцелевший десант поднимается к флагману из города вокруг воронки: со всех сторон к одной колонне света
+  sendRaiders() {
+    const I = this.inv, F = this.fleet, crew = this.crew.map((c) => c.s);
+    I.boardTo = F;
+    let n = 0;
+    for (const s of I.soldiers) {
+      if (crew.includes(s) || !s.alive || (s.state !== 'gone' && s.state !== 'retreat')) continue;
+      const a = n * 2.4 + Math.random() * 0.5, r = 380 + Math.random() * 520;
+      s.pos.set(this.to.x + Math.cos(a) * r, this.to.y + 40 + Math.random() * 160, this.to.z + Math.sin(a) * r);
+      s.vel?.set(0, 0, 0);
+      s.root.visible = true;
+      s.state = 'retreat';
+      n++;
+    }
+  }
+
+  // Генерал: встаёт на руках у двоих и висит между ними; h — на сколько поднят над землёй
+  carry(up, h, toBelly) {
+    const X = this.inv.xarg, F = this.fleet;
+    this.tilt = lerp(LIE, 0, up);
+    this.placeBody();
+    F.bellyPos(_a);
+    const u = toBelly;
+    X.pos.x = lerp(this.to.x, _a.x, u);
+    X.pos.z = lerp(this.to.z, _a.z, u);
+    X.pos.y = lerp(X.pos.y, this.to.y + 0.3, up) + h;
+    X.poseQ.copy(this.carryQ).multiply(_q.setFromAxisAngle(AXIS_X, -this.tilt + 0.12 * up));
+    X.grounded = false;
+    X.downK = 1 - up;
+    X.anim.prop = 0;
+    X.anim.carried = up;
+    const [b0, b1, e2, e3] = this.crew.map((c) => c.s);
+    // Двое по бокам: у каждого его рука на плече
+    for (const [b, sgn, key] of [[b0, 1, 'bearL'], [b1, -1, 'bearR']]) {
+      // Стоят на земле, он висит у них на плечах чуть выше
+      _b.copy(X.pos).addScaledVector(this.left, sgn * 0.8).addScaledVector(UP, -0.3 * up);
+      b.pos.lerp(_b, up > 0.999 ? 1 : 0.25 + 0.75 * up);
+      b.anim[key] = up;
+      b.grounded = h < 0.5;
+    }
+    // Двое сзади и чуть ниже: прикрывают
+    for (const [e, sgn] of [[e2, 1], [e3, -1]]) {
+      if (h > 0.5) e.pos.copy(X.pos).addScaledVector(this.rim, -3).addScaledVector(this.left, sgn * 2.2).addScaledVector(UP, -1.5 - h * 0.002);
+      e.grounded = h < 0.5;
+    }
+  }
+
+  departFrame() {
+    const I = this.inv, S = this.shot, F = this.fleet, X = I.xarg, P = I.player, W = I.world, t = this.t;
+    const crew = this.crew;
+    P.lockDir.copy(this.rim).negate();
+
+    // Флагман
+    if (t > 5.5 && this.once('flag')) {
+      F.callFlagship();
+      I.fx.play('shipGroan', { gain: 1.8, rate: 0.5 });
+      I.fx.after(2.2, () => I.fx.play('meteor', { gain: 0.55, rate: 0.55 }));
+      if (!I.shipDown) I.ship.leave();
+    }
+    // Ангар и колонна
+    F.hangarK = smoothstep(12.5, 14.2, t) * (1 - smoothstep(31.8, 33.2, t));
+    if (t > 12.6 && this.once('doors')) I.fx.play('shipBlast', { gain: 0.45, rate: 0.55 });
+    if (t > 13.8 && this.once('beam')) { F.beamOn = true; I.fx.setLoop('beamLock', 0.3, 1.2); }
+    if (t > 31.5 && this.once('beamOff')) { F.beamOn = false; I.fx.setLoop('beamLock', 0, 1.5); }
+
+    // Десант падает по колонне и встаёт вокруг генерала
+    if (t < 19.5) {
+      for (const c of crew) {
+        const s = c.s;
+        if (t < c.t0) continue;
+        if (!s.root.visible) {
+          F.bellyPos(c.from);
+          c.from.x += (Math.random() - 0.5) * 40;
+          c.from.z += (Math.random() - 0.5) * 40;
+          s.root.visible = true;
+          s.slamming = true;
+          s.grounded = false;
+        }
+        const u = clamp((t - c.t0) / 2.3, 0, 1), e = 1 - Math.pow(1 - u, 3);
+        s.pos.lerpVectors(c.from, c.land, e);
+        if (u >= 1 && !c.landed) {
+          c.landed = true;
+          s.slamming = false;
+          s.grounded = true;
+          s.landT = 0.7;
+          W.dust.burst(_a.copy(c.land).setY(c.land.y + 0.4), 16, { size: [2, 5], speed: 12, life: [0.7, 1.6], flat: true });
+          W.effects.shockwave(_a.clone().setY(c.land.y + 0.3), { type: 'ring', radius: 9, life: 0.5, opacity: 0.6 });
+          I.fx.play('slam', { gain: 0.45, pos: c.land });
+        }
+      }
+    }
+    // Подняли и несут
+    if (t >= 19.5 && t < 31.3) {
+      const up = smoothstep(19.5, 21.2, t);
+      const lift = smoothstep(23.6, 25.5, t) * 6;
+      const u = clamp((t - 25) / 6.2, 0, 1);
+      F.bellyPos(_c);
+      const h = lift + Math.max(0, _c.y - this.to.y - 8) * Math.pow(u, 2.2);
+      this.carry(up, h, Math.pow(u, 2));
+      if (t > 21.4 && this.once('line')) I.say('Это не конец, сын Ксаррона.', 3.4, true);
+      if (t > 24 && this.once('rise')) { I.fx.play('rush', { gain: 0.5, pos: X.pos }); for (const c of crew) c.s.grounded = false; }
+    }
+    if (t > 25 && this.once('raiders')) this.sendRaiders();
+    if (t >= 31.3 && this.once('aboard')) {
+      X.root.visible = false;
+      for (const c of crew) { c.s.state = 'gone'; c.s.root.visible = false; }
+    }
+    // Уход
+    if (t > 33.2 && this.once('leave')) {
+      F.leave();
+      I.story.radio('ШТАБ: Они уходят. Все до одного уходят.', 4);
+      for (let i = 0; i < 10; i++) I.fx.after(0.6 + Math.random() * 3.6, () => I.fx.play('sonicBoom', { gain: 0.15 + Math.random() * 0.25, rate: 0.8 + Math.random() * 0.4 }));
+      I.fx.after(0.4, () => I.fx.play('shipGroan', { gain: 1.4, rate: 0.6 }));
+      I.fx.after(4.5, () => { I.fx.play('sonicBoom', { gain: 1.1, rate: 0.6 }); I.fx.play('bigBoom', { gain: 0.6, rate: 0.7 }); });
+    }
+
+    // Флагман ушёл в прыжок: в его вспышке проступает дыра, через которую они ушли
+    if (F.warpT !== null && this.once('hole')) {
+      I.openHole();
+      I.fx.after(1.2, () => {
+        I.fx.play('bigBoom', { gain: 0.9, rate: 0.5 });
+        I.story.radio('ШТАБ: Что это над городом? Там, куда ушёл их флот… небо проваливается. Оно дрожит.', 6);
+      });
+    }
+
+    // ---- камера
+    const shot = (px, look, fov) => { S.pos.copy(px); S.look.copy(look); S.fov = fov; };
+    if (t < 5.5) {
+      // Из-за плеча героя в небо: корабль за кораблём выходит из прыжка
+      _a.copy(I.heroC).addScaledVector(this.rim, 3.4).addScaledVector(this.left, 1.3).addScaledVector(UP, -0.2);
+      _b.copy(I.heroC).addScaledVector(this.rim, -1000).addScaledVector(UP, 420 + t * 70);
+      shot(_a, _b, 56);
+    } else if (t < 12.5) {
+      // Издалека, с улицы за спиной героя: флагман проходит над камерой и встаёт над городом
+      _a.copy(this.to).addScaledVector(this.rim, 2600).addScaledVector(this.left, 700);
+      _a.y = Math.max(0, groundHeight(_a.x, _a.z)) + 45;
+      _b.lerpVectors(F.flagPos, F.flagAt, 0.35).addScaledVector(UP, -300);
+      shot(_a, _b, lerp(62, 48, smoothstep(5.5, 12.5, t)));
+    } else if (t < 15.5) {
+      // Из воронки вверх: брюхо на всё небо, створки расходятся, колонна падает
+      _a.copy(this.to).addScaledVector(this.rim, 5).addScaledVector(UP, 1.4);
+      F.bellyPos(_b);
+      _b.addScaledVector(this.rim, -200 * (1 - smoothstep(12.5, 15.5, t)));
+      shot(_a, _b, 60);
+    } else if (t < 19.5) {
+      // Через плечо героя: взгляд вверх по колонне, и вслед за ними вниз — они встают вокруг тела
+      _a.copy(I.heroC).addScaledVector(this.rim, 4).addScaledVector(this.left, -1.2).addScaledVector(UP, 0.3);
+      const k = smoothstep(15.7, 17.9, t);
+      _b.copy(this.to).addScaledVector(UP, lerp(70, 1.2, k * k * (3 - 2 * k)));
+      shot(_a, _b, lerp(55, 40, k));
+    } else if (t < 21.2) {
+      // Спереди, со стороны героя: берут его под руки
+      _a.copy(this.to).addScaledVector(this.rim, 7).addScaledVector(this.left, 2.6).addScaledVector(UP, 1.1);
+      shot(_a, _b.copy(X.c).addScaledVector(UP, 0.3), 40);
+    } else if (t < 24.2) {
+      // Крупно: он поднимает на героя глаза
+      headOf(X.model, X.c, _b);
+      _a.copy(_b).addScaledVector(this.rim, 1.7).addScaledVector(this.left, 0.45).addScaledVector(UP, -0.12);
+      shot(_a, _b, 30);
+    } else if (t < 29.8) {
+      // Камера поднимается рядом: над ними брюхо флагмана, вокруг небо в кораблях
+      const ride = smoothstep(24.2, 25.4, t);
+      _a.copy(X.c).addScaledVector(this.rim, lerp(5, 10, ride)).addScaledVector(this.left, lerp(4, 11, ride)).addScaledVector(UP, lerp(0.5, -7, ride));
+      shot(_a, _b.copy(X.c).addScaledVector(UP, 4 * ride), lerp(40, 52, ride));
+    } else if (t < 31.5) {
+      // Над ним, вниз: его поднимают к ангару, под ним город и колонна света до воронки
+      const k = smoothstep(29.8, 31.3, t);
+      _a.copy(X.c).addScaledVector(UP, lerp(16, 10, k)).addScaledVector(this.rim, 8).addScaledVector(this.left, 4);
+      shot(_a, _b.copy(X.c).addScaledVector(UP, -3), 52);
+    } else if (t < 33.4) {
+      // Снизу: колонна втягивается, створки сходятся
+      _a.copy(this.to).addScaledVector(this.rim, 5).addScaledVector(UP, 1.4);
+      shot(_a, F.bellyPos(_b), 58);
+    } else if (t < 41) {
+      // За спиной героя: строй уходит в прыжок, флагман поднимает нос и уходит у него перед глазами
+      const k = smoothstep(33.4, 41, t);
+      _a.copy(I.heroC).addScaledVector(this.rim, lerp(4, 6, k)).addScaledVector(this.left, 1.4).addScaledVector(UP, 0.5);
+      _b.copy(I.heroC).addScaledVector(this.rim, -1000).addScaledVector(UP, lerp(620, 420, k));
+      shot(_a, _b, 66);
+    } else {
+      // Снизу из-за спины героя: он поворачивается к дыре, в небе над ним она дрожит волнами
+      const hd = I.world.wormhole?.black.skyHole(I.heroC) ?? UP;
+      this.holeDir.set(hd.x, 0, hd.z);
+      if (this.holeDir.lengthSq() < 1e-4) this.holeDir.copy(this.rim).negate();
+      this.holeDir.normalize();
+      P.lockDir.copy(this.holeDir);
+      const k = smoothstep(41, 46, t);
+      _a.copy(I.heroC).addScaledVector(this.holeDir, -lerp(3.4, 4.2, k)).addScaledVector(this.left, 1.1).addScaledVector(UP, -0.9);
+      _b.copy(I.heroC).addScaledVector(hd, 1000).addScaledVector(UP, -250);
+      shot(_a, _b, lerp(62, 58, k));
+    }
+    if (t > 46) this.startCrane();
   }
 
   // Камера едет с той стороны, откуда он пришёл: огонь и дым у него за спиной. И так, чтобы по дороге не было домов
@@ -597,18 +876,17 @@ export class Finale {
   }
 
   cranePos(out, c, a0, t) {
-    const e = smoothstep(0.8, 18, t), a = a0 + t * 0.04, r = lerp(6.5, 150, e * e), h = lerp(0.4, 105, e * e);
+    const e = smoothstep(0.5, 11, t), a = a0 + t * 0.04, r = lerp(6.5, 150, e * e), h = lerp(0.4, 105, e * e);
     return out.set(c.x + Math.cos(a) * r, c.y + h, c.z + Math.sin(a) * r);
   }
 
   craneFrame() {
     const I = this.inv, S = this.shot, t = this.t, c = I.heroC;
-    const e = smoothstep(0.8, 18, t);
+    const e = smoothstep(0.5, 11, t);
     this.cranePos(S.pos, c, this.craneA, t);
     S.look.lerpVectors(c, _a.copy(c).addScaledVector(UP, 14), e);
     S.fov = lerp(40, 58, e);
-    // Ре мажор в музыке приходит на 19-й секунде этого кадра: картинка уходит в чёрное вместе с ним
-    if (t > 17) this.$fade?.classList.add('on');
-    if (t > 20) { I.endT = 0; this.state = 'done'; }
+    if (t > 9.5) this.$fade?.classList.add('on');
+    if (t > 12.5) { I.endT = 0; this.state = 'done'; }
   }
 }

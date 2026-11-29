@@ -19,6 +19,7 @@ const _e = new THREE.Euler();
 const _s = new THREE.Vector3();
 const _one = new THREE.Vector3(1, 1, 1);
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
+const ICE = new THREE.Color(0xd4ecff);   // иней от холодного дыхания
 const _frustum = new THREE.Frustum();
 const _pv = new THREE.Matrix4();
 const _sph = new THREE.Sphere(new THREE.Vector3(), 1.6);
@@ -423,11 +424,19 @@ export class People {
 
     for (const p of this.list) {
       if (p.state === 'none') {
+        if (p.frozenT) this.thaw(p);
         if (inGrid && Math.random() < 0.08) this.spawn(p, focus);
         if (p.state === 'none') { this.hide(p); continue; }
       }
       const dist = p.pos.distanceTo(focus);
       if ((dist > TRAFFIC.radius * 0.6 || !inGrid) && p.state !== 'held' && p.state !== 'actor') { p.state = 'none'; this.hide(p); continue; }
+      // В инее от холодного дыхания: стоит как статуя, потом оттаивает и идёт дальше
+      if (p.frozenT > 0) {
+        // Сбили, взяли в руки, позвала сцена — лёд слетает сразу
+        p.frozenT = p.state === 'fly' || p.state === 'held' || p.state === 'actor' ? 0 : p.frozenT - dt;
+        if (p.frozenT > 0) { this.write(p, 0, 0); continue; }
+        this.thaw(p);
+      }
       const dx = focus.x - p.pos.x, dz = focus.z - p.pos.z, flat = Math.hypot(dx, dz), above = focus.y - p.pos.y;
 
       // Испугались пролетающего рядом героя
@@ -685,11 +694,40 @@ export class People {
     }
   }
 
+  // Холодное дыхание: кто в конусе (o, d, длина len, раскрытие spread), покрывается инеем на time секунд
+  freezeCone(o, d, len, spread, time) {
+    let any = false;
+    for (const p of this.list) {
+      if (p.state === 'none' || p.state === 'held' || p.state === 'fly' || p.state === 'actor') continue;
+      const along = _v.set(p.pos.x - o.x, p.pos.y + 1 - o.y, p.pos.z - o.z).dot(d);
+      if (along < 0 || along > len + 2) continue;
+      if (_v.addScaledVector(d, -along).length() > 1.2 + along * spread) continue;
+      if (!(p.frozenT > 0)) {
+        if (!p.iceCols) {
+          p.warmCols = p.cols;
+          p.iceCols = {};
+          for (const k in p.cols) p.iceCols[k] = p.cols[k].clone().lerp(ICE, 0.72);
+        }
+        p.cols = p.iceCols;
+        p.vel?.set(0, 0, 0);
+        any = true;
+        this.world.sparks.burst(_v2.set(p.pos.x, p.pos.y + 1, p.pos.z), 4, { size: [0.06, 0.18], speed: 2, life: [0.3, 0.7], color: 0xdaf2ff });
+      }
+      p.frozenT = Math.max(p.frozenT || 0, time);
+    }
+    if (any) this.drawOwner.fill(null);
+  }
+
+  thaw(p) {
+    p.frozenT = 0;
+    if (p.warmCols) { p.cols = p.warmCols; this.drawOwner.fill(null); }
+  }
+
   // Неактивные просто не попадают в кадр (см. write)
   hide() {}
 
   clear() {
-    for (const p of this.list) p.state = 'none';
+    for (const p of this.list) { if (p.frozenT) this.thaw(p); p.state = 'none'; }
     for (const m of this.meshes) m.count = 0;
   }
 }

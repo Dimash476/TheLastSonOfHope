@@ -77,15 +77,16 @@ export class Wormhole {
     this.eGate = new Portal(scene, EARTH_GATE);
   }
 
-  // Победа над Ксаргом: дыра снова коллапсирует (и после прошлых побед тоже). Начнётся, когда игрок будет в мире
+  // Победа над Ксаргом: дыра снова коллапсирует (и после прошлых побед тоже). Начнётся, когда игрок будет в мире;
+  // now — сразу (флот Ксаррона только что ушёл через неё). Коллапс идёт, пока герой в неё не войдёт.
   // Земные врата прячутся до следующего прилёта с Ксаррона (решение автора: появляются, только когда вошёл в них оттуда)
-  unlock() {
+  unlock(now = false) {
     this.hideGate();
     if (this.collapse) return;
     this.collapse = true;
     this.away = false;
     this.save();
-    this.onsetIn = ONSET;
+    this.onsetIn = now ? 1e-3 : ONSET;
   }
 
   hideGate() {
@@ -127,6 +128,8 @@ export class Wormhole {
   capture(h, player) {
     if (!(this.known || this.flown) || this.blocked?.()) { h.startFall(player); return true; }
     h.startFall(player, true);
+    // Герой вошёл в дыру: коллапс стихает (решение автора: он идёт, только пока герой в неё не вошёл)
+    if (this.collapse) this.calm();
     this.transitSound();
     return true;
   }

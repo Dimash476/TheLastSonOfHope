@@ -277,6 +277,8 @@ kbd {
 .npc-tag.far .t { display: none; }
 .npc-tag.far .d { display: inline; }
 #hud.cine .npc-tag { display: none; }
+/* Сцены (комбо, таран корабля): подписи планет не мешают кадру */
+#hud.cine .body-marker { display: none; }
 
 #battle-end { margin-top: 30px; }
 #end-title { font-size: 40px; font-weight: 900; letter-spacing: 6px; color: #3fe0b0; }

@@ -17,12 +17,15 @@ export function createInputState() {
     lookDX: 0,       // накопленное смещение камеры за кадр (пиксели)
     lookDY: 0,
     punch: false,    // одиночный удар (срабатывает один кадр)
+    combo: 0,        // ЛКМ с зажатой цифрой 1–3: номер комбо (один кадр)
     heavyHeld: false,// мощный удар: зарядка, пока true; удар при отпускании
     slam: false,     // удар о землю (один кадр)
     slamHeld: false, // X удерживается: пике продолжается, отпустили — остановка
     laser: false,    // лазер из глаз (пока удерживается Z)
     lmbHeld: false,  // ЛКМ удерживается
     laserBoost: false, // усиление лазера (Z + ЛКМ)
+    breath: false,   // холодное дыхание (пока удерживается Y)
+    breathBoost: false, // усиление дыхания (Y + ЛКМ)
     grab: false,     // схватить / бросить (один кадр)
     spin: false,     // F: раскрутить и швырнуть (один кадр)
     dash: false,     // рывок (один кадр)
@@ -60,7 +63,7 @@ export class KeyboardMouseSource {
       if (e.code === 'KeyR' && (this.spinF || !e.shiftKey || !this.keys.has('KeyW'))) state.grab = true;
       if (e.code === 'KeyF' && !e.shiftKey) state.spin = true;
       if (e.code === 'KeyB') state.punch = true;
-      if (e.code === 'KeyY') state.dash = true;
+      if (e.code === 'KeyJ') state.dash = true;
       if (e.code === 'KeyT') state.cycleTime = true;
       if (e.code === 'KeyU') state.cycleWeather = true;
       if (e.code === 'KeyM') state.nextTrack = true;
@@ -81,8 +84,9 @@ export class KeyboardMouseSource {
       if (!this.locked) return;
       if (e.button === 0) {
         state.lmbHeld = true;
-        // С зажатым Z это не удар, а усиление лазера
-        if (!this.keys.has('KeyZ')) state.punch = true;
+        // С зажатым Z или Y это не удар, а усиление лазера или дыхания
+        if (!this.keys.has('KeyZ') && !this.keys.has('KeyY')) state.punch = true;
+        state.combo = this.keys.has('Digit1') ? 1 : this.keys.has('Digit2') ? 2 : this.keys.has('Digit3') ? 3 : this.keys.has('Digit4') ? 4 : 0;
       }
       if (e.button === 2) state.heavyHeld = true;
     });
@@ -138,6 +142,8 @@ export class KeyboardMouseSource {
     s.slamHeld = k.has('KeyX');
     s.laser = k.has('KeyZ');
     s.laserBoost = s.laser && s.lmbHeld;
+    s.breath = k.has('KeyY');
+    s.breathBoost = s.breath && s.lmbHeld;
     s.boostK = null;
   }
 }
@@ -280,6 +286,7 @@ export function endFrame(state) {
   state.lookDX = 0;
   state.lookDY = 0;
   state.punch = false;
+  state.combo = 0;
   state.slam = false;
   state.reset = false;
   state.toggleHelp = false;

@@ -4,6 +4,7 @@ import { blowQuat, reelHit } from '../player/model.js';
 import { groundHeight, inRiver } from '../world/layout.js';
 import { SPACE } from '../config.js';
 import { clamp, lerp, smoothstep } from '../utils.js';
+import { spaceK } from './kin.js';
 
 // Что происходит в бою помимо ударов. Всё это его часть, а не задания: никаких шкал и кнопок на экране,
 // герой делает то же, что и всегда (бьёт, уворачивается, стреляет), а итог виден в кадре.
@@ -93,6 +94,7 @@ export class Story {
     this.aft = null;
     this.fallDone = false;
     this.lock = null;
+    this.pierce = null;
     this.cut = null;
     this.brawlOn = false;
     this.brawlDone = false;
@@ -116,10 +118,11 @@ export class Story {
     const I = this.inv, P = I.player;
     if (P.driven === this.fallDrive || P.driven === this.still) P.driven = null;
     I.player.laserAim = null;
+    I.player.beamHold = null;
     this.reset();
   }
 
-  get busy() { return !!(this.fall || this.aft || this.lock || this.cut); }
+  get busy() { return !!(this.fall || this.aft || this.lock || this.pierce || this.cut); }
 
   // Перехват связи: маленькая строка сбоку, город живёт своей жизнью
   radio(text, t = 5.5) {
@@ -143,7 +146,7 @@ export class Story {
     if (I.endT !== null && I.endWin) { this.brawlOn = false; this.brawlDone = true; return; }
     if (!X || I.stage !== 'duel' || !X.alive) return;
     if (I.heroDown) {
-      if (this.fall || this.aft || this.lock) this.cancel();
+      if (this.fall || this.aft || this.lock || this.pierce) this.cancel();
       return;
     }
     if (!this.saidDuel) {
@@ -156,6 +159,7 @@ export class Story {
     if (this.aft) { this.aftermath(realDt); return; }
     if (this.fall) { this.fallFrame(realDt); return; }
     if (this.lock) { this.lockFrame(realDt, input); return; }
+    if (this.pierce) { this.pierceFrame(realDt); return; }
     this.tryBombard(realDt);
     if (this.cut) this.cutFrame(realDt);
     else this.tryCut();
@@ -173,9 +177,14 @@ export class Story {
     P.poseQ = null;
     X.poseQ = null;
     P.laserAim = null;
+    P.beamHold = null;
+    P.laser.glowK = 1;
+    P.lockDir = null;
+    if (this.pierce) { X.model.setRage(X.rage || 0); X.anim.pierced = 0; X.guardK = 0; }
     this.fall = null;
     this.aft = null;
     this.lock = null;
+    this.pierce = null;
     this.plasma.mesh.visible = false;
     I.fx.setLoop('entry', 0, 0.1);
     I.fx.setLoop('beamLock', 0, 0.1);
@@ -310,6 +319,7 @@ export class Story {
   }
 
   // ---------------------------------------------------------------- скрещённые лучи
+  // Простой Z против его луча — ничья, точка стоит посередине. Z+ЛКМ продавливает: дошёл до него — startPierce
   tryLock() {
     const I = this.inv, X = I.xarg, P = I.player;
     if (this.lockCd > 0 || X.state !== 'laser' || !X.laser.lit || !P.lasering || !P.laser.lit) return;
@@ -334,8 +344,10 @@ export class Story {
     L.t += realDt;
     const d = X.c.distanceTo(I.heroC);
     const firing = P.lasering && P.laser.lit;
-    // Держишь луч — его сила понемногу берёт верх; давишь вперёд — точка идёт к нему; отпустил — его луч идёт на тебя
-    if (firing) L.s += realDt * (0.17 * Math.max(0, input.moveZ) - 0.02 * X.phase);
+    // Просто держишь луч — силы равны, точка стоит посередине. Z+ЛКМ — твой луч продавливает его до самого генерала.
+    // Отпустил — его луч идёт на тебя
+    if (firing && input.laserBoost) L.s += realDt * 0.3;
+    else if (firing) L.s += (0.5 - L.s) * (1 - Math.exp(-1.2 * realDt));
     else L.s -= realDt * 1.6;
     L.s = clamp(L.s, 0, 1);
     L.pos.lerpVectors(I.heroC, X.c, L.s);
@@ -366,7 +378,7 @@ export class Story {
     const dead = !firing && L.s <= 0.05 && P.dashT > 0;
     if (L.s >= 0.97) { this.endLock(1); return; }
     if (L.s <= 0.03) { this.endLock(-1); return; }
-    if (dead || L.t > 7 || d > 900 || d < 7 || X.state !== 'beamlock') this.endLock(0);
+    if (dead || L.t > 10 || d > 900 || d < 7 || X.state !== 'beamlock') this.endLock(0);
   }
 
   // who: 1 — его луч отброшен и взрыв у него, -1 — луч накрыл героя, 0 — оба отлетают
@@ -380,11 +392,8 @@ export class Story {
     X.lasering = false;
     const dir = _a.subVectors(X.c, I.heroC).normalize().clone();
     if (who > 0) {
-      X.damage(110, X.c.clone(), dir, 'laser');
-      if (!X.alive) return;
-      I.fx.clash(X.c.clone(), dir);
-      X.go('knock');
-      I.chain.open(X, dir, 'heavy', 1);
+      // Его луч продавлен: мини-сцена, луч героя прожигает его насквозь
+      this.startPierce(dir);
     } else if (who < 0) {
       I.fx.clash(I.heroC.clone(), dir);
       I.hurtHero(40, dir.clone().negate().multiplyScalar(300), false, 0);
@@ -397,6 +406,287 @@ export class Story {
       X.launch(dir, 190, 0.5);
       X.go('knock');
     }
+  }
+
+  // ---------------------------------------------------------------- луч продавлен
+  // Мини-сцена ~5,2 с, четыре плана, камера ни разу не стоит в самом луче (иначе он заливает кадр):
+  //  0–0.9    из-за плеча героя вдоль луча: у глаз рвётся кольцо, его луч гонит луч генерала назад;
+  //  0.9–1.8  вплотную за щекой героя: глаз горит, луч уходит от него вдаль, к генералу;
+  //  1.8–3.3  крупно генерал сбоку: луч ломает блок, его выгибает назад, броня раскаляется, ноги пашут асфальт;
+  //  3.3–5.2  взрыв на груди, время возвращается рывком: из-за спины героя, сверху, видно, как его уносит
+  //           кувырком сквозь дома. Дальше он летит с той же скоростью, без нового рывка
+  startPierce(dir) {
+    const I = this.inv, X = I.xarg, P = I.player;
+    X.chainEnd();
+    X.lasering = false;
+    X.charge = 0;
+    X.knock = 0;
+    X.guardK = 0;
+    X.boosting = false;
+    X.go('scene');
+    X.vel.set(0, 0, 0);
+    X.poseQ = X.quat.clone();
+    P.driven = this.still;
+    P.beamHold = 'boost';
+    P.laser.glowK = 1;
+    // Луч уже горит до самой точки встречи (на случай, если сцену запустили без замка)
+    if (!P.laser.lit) { P.laser.lit = true; P.laser.charge = 1; P.laser.power = Math.max(P.laser.power, 0.6); }
+    P.laser.front = Math.max(P.laser.front, P.laser.range);
+    P.charge = 0;
+    P.dashT = 0;
+    P.punchT = -1;
+    P.slamming = false;
+    P.knockT = 0;
+    P.laserAim = dir.clone();
+    P.lockDir = dir.clone();
+    // Время почти встанет: корпус героя сразу лицом к нему, иначе в крупном плане будет затылок
+    if (Math.hypot(dir.x, dir.z) > 0.05) {
+      _b.set(dir.x, 0, dir.z).normalize();
+      // Резкий разворот: ткань по инерции осталась бы на месте и легла ему на голову — плащ заново за спину
+      if (_b.dot(P.facing) < 0.5 && P.model.cape) { P.model.cape.reset(); P.prevRootQ = null; this.capeFix = true; }
+      P.facing.copy(_b);
+    }
+    this.pierce = { t: 0, dir: dir.clone(), side: this.pierceSide(dir), v: 2, vel: new THREE.Vector3(), flip: 0, dmg: 0, fx: 0, wreck: 0, smoke: 0, furrow: 0, cue: {} };
+    I.timeScale = 0.3;
+    I.slowT = 0;
+    I.camRig.shot = this.shot;
+    I.setCine(true);
+    I.fx.setLoop('beamLock', 1, 0.05);
+    // Рывок силы: у глаз героя рвётся кольцо, по лучу идёт волна, его луч гаснет
+    const W = I.world, eye = _a.copy(I.heroC).addScaledVector(UP, 0.65).addScaledVector(dir, 1.2).clone();
+    // Волны и диски здесь не годятся: в замедлении они висят у камеры на весь кадр
+    W.effects.flash(eye, 14);
+    W.sparks.burst(X.c, 60, { size: [0.3, 1.2], speed: 52, life: [0.15, 0.7], color: 0xffe2b0 });
+    I.fx.play('clash', { pos: X.c });
+    I.theme.duck(0.85);
+    I.fx.play('sonicBoom', { gain: 0.7, rate: 0.7 });
+    I.fx.play('bigBoom', { gain: 0.9, rate: 0.7 });
+    I.world.audio?.laserBoostHit?.();
+    I.theme.stinger();
+    this.pierceFrame(0);
+  }
+
+  // С какой стороны снимать крупный план генерала: там, где камера не в доме
+  pierceSide(dir) {
+    const I = this.inv, city = I.world.city;
+    _s.crossVectors(dir, UP);
+    if (_s.lengthSq() < 0.01) _s.set(1, 0, 0);
+    _s.normalize();
+    const first = Math.random() < 0.5 ? -1 : 1;
+    for (const sg of [first, -first]) {
+      _b.copy(I.xarg.c).addScaledVector(_s, sg * 6).addScaledVector(dir, -3).addScaledVector(UP, 0.5);
+      if (!city.isInside(_b)) return sg;
+    }
+    return first;
+  }
+
+  pierceFrame(realDt) {
+    const I = this.inv, X = I.xarg, P = I.player, W = I.world, S = this.pierce, D = S.dir, t = (S.t += realDt);
+    const once = (k) => (S.cue[k] ? false : (S.cue[k] = true));
+    if (!X.poseQ) X.poseQ = X.quat.clone();
+    if (t < 3.8 && !P.laserAim) P.laserAim = D.clone();
+    // Пока корпус доворачивается к нему, плащ поворачивается вместе с телом
+    if (this.capeFix) { if (t < 0.5) P.prevRootQ = null; else this.capeFix = false; }
+    // Темп мира: вязко, почти стоп на крупных планах, потом рывком в настоящее
+    I.timeScale = t < 0.9 ? 0.3 : t < 1.8 ? 0.12 : t < 3.3 ? 0.2 : lerp(0.2, 1, smoothstep(3.3, 3.6, t));
+    _s.crossVectors(D, UP);
+    if (_s.lengthSq() < 0.01) _s.set(1, 0, 0);
+    _s.normalize().multiplyScalar(S.side);
+    const fly = t > 3.3;
+    const gy = W.city.groundHeightAt(X.pos.x, X.pos.z, X.pos.y + 1);
+    if (!fly) {
+      // Луч давит: держится, пока цел блок; блок сломан — его тащит назад всё быстрее
+      const want = t < 1.95 ? 2 : t < 2.4 ? 6 : 13;
+      S.v += (want - S.v) * (1 - Math.exp(-5 * realDt));
+      S.vel.copy(D).multiplyScalar(S.v);
+    } else {
+      if (once('drive')) {
+        // Взрыв на груди: время вернулось, его срывает с места и уносит дугой, чуть вверх
+        S.vel.copy(D).multiplyScalar(260).addScaledVector(UP, 38 * (1 - spaceK(X.pos.y)));
+        const c = X.c.clone();
+        W.fire.explosion(c, 2.6);
+        W.effects.shockwave(c.clone(), { type: 'sphere', radius: 22, life: 0.55, opacity: 0.7, color: 0xffa060 });
+        W.effects.shockwave(c.clone(), { type: 'disc', dir: D.clone(), radius: 34, life: 0.7, opacity: 0.8, color: 0xff7050 });
+        W.effects.shockwave(c.clone(), { type: 'ring', radius: 70, life: 1.1, opacity: 0.6, color: 0xffc8a0 });
+        W.effects.flash(c, 70);
+        I.fx.chainRelease(c.clone(), D.clone(), 6, true, X);
+        I.fx.airRing(c.clone(), D.clone(), 46, 0.55, 0.42, 0xffc8a0);
+        I.fx.play('smash', { gain: 1.1, rate: 0.85 });
+        I.fx.play('bigBoom', { gain: 1.1, rate: 0.75 });
+        I.fx.play('sonicBoom', { gain: 0.9, rate: 0.8 });
+        W.audio?.boom(0.9, c.clone());
+        W.audio?.duckMusic(0.5, 0.25);
+        I.fx.crashZoom(9, 0.3);
+        W.sparks.burst(c, 120, { size: [0.3, 1.6], speed: 90, life: [0.3, 1.3], color: 0xff7a3a, dir: D.clone() });
+        reelHit(X.reel, 1.4, 0);
+      }
+      // Падает по дуге (в космосе — нет), воздух тормозит понемногу
+      S.vel.y -= 46 * (1 - spaceK(X.pos.y)) * realDt;
+      S.vel.multiplyScalar(Math.exp(-0.3 * realDt));
+    }
+    X.pos.addScaledVector(S.vel, realDt);
+    if (X.pos.y < gy) {
+      X.pos.y = gy;
+      if (S.vel.y < 0) S.vel.y = 0;
+      if (fly) {
+        // Удар о землю и борозда: тело вспахивает улицу, пока не потеряет скорость
+        const hs = Math.hypot(S.vel.x, S.vel.z);
+        if (once('land')) X.crashFX(X.pos.clone(), clamp(hs / 300, 0.35, 0.8));
+        S.vel.multiplyScalar(Math.exp(-2.4 * realDt));
+        S.furrow += hs * realDt;
+        if (S.furrow > 6 && hs > 30) { S.furrow = 0; I.fx.furrow(X.pos, hs); }
+      }
+    }
+    X.vel.copy(S.vel);
+    X.grounded = false;
+
+    // ---- тело
+    const A = X.anim;
+    // Закрывается руками, как только луч дошёл; блок ломается на его крупном плане, и луч выгибает его назад
+    X.guardK = A.guard = t < 0.25 ? 0 : t < 1.95 ? smoothstep(0.25, 0.5, t) : 1 - smoothstep(1.95, 2.1, t);
+    A.pierced = fly ? 1 - smoothstep(3.3, 3.6, t) : smoothstep(1.95, 2.3, t);
+    // Отпустило: тело складывает хлыстом, руки и ноги отстают
+    X.knock = fly ? 1 : 0;
+    A.knock = fly ? smoothstep(3.3, 3.55, t) : 0;
+    _a.copy(D).negate();
+    if (!fly) {
+      // Выгнут назад, грудью в луч; дрожит под давлением
+      const lean = t < 1.95 ? -0.1 : lerp(-0.25, -0.6, smoothstep(1.95, 3.1, t));
+      const tremble = (t < 1.95 ? 0.4 : 1) * smoothstep(0.3, 0.8, t) * 0.04 * Math.sin(t * 47);
+      X.poseQ.slerp(blowQuat(_q, _a, lean + tremble, tremble * 0.6), 1 - Math.exp(-9 * realDt));
+    } else {
+      // Один тяжёлый кувырок назад: быстро в начале и всё медленнее, с креном вбок
+      const u = clamp((t - 3.3) / 1.9, 0, 1), e = 1 - (1 - u) ** 3;
+      S.flip = e * Math.PI * 2.15;
+      blowQuat(X.poseQ, _a, -0.6 - S.flip, S.side * 0.35 * e);
+    }
+    if (!fly || t < 3.8) {
+      // С упреждением: на рывке его уносит на метры за кадр, а луч считается раньше, чем он сдвинется
+      P.laserAim.subVectors(_c.copy(X.c).addScaledVector(S.vel, 0.035), _b.copy(I.heroC).addScaledVector(UP, 0.65)).normalize();
+      P.lockDir = (P.lockDir || new THREE.Vector3()).copy(P.laserAim);
+      X.model.setRage(Math.max(X.rage || 0, smoothstep(2.0, 3.0, t)));
+    } else {
+      if (once('cut')) {
+        P.beamHold = null;
+        P.laserAim = null;
+        I.fx.setLoop('beamLock', 0, 0.25);
+        I.fx.play('brake', { gain: 0.6 });
+      }
+      X.model.setRage(lerp(1, X.rage || 0, smoothstep(4.3, 5.2, t)));
+    }
+    // Свечение в точке попадания: на его крупном плане оно закрыло бы его целиком
+    P.laser.glowK = t >= 3.3 ? 1 : t >= 1.8 ? 0.06 : 0.45;
+
+    // Урон идёт порциями, всего 150 — пока луч у него на груди
+    const dmg = 150 * smoothstep(1.95, 3.3, t);
+    if (dmg - S.dmg > 6) {
+      X.damage(dmg - S.dmg, X.c.clone(), D, 'laser');
+      S.dmg = dmg;
+      if (!X.alive) { this.endPierce(); return; }
+    }
+    // Блок сломан: руки разбросало, белые брызги, звон
+    if (t > 1.95 && once('break')) {
+      W.sparks.burst(X.c, 70, { size: [0.25, 1.1], speed: 46, life: [0.2, 0.8], color: 0xfff0d0, dir: _b.copy(UP).addScaledVector(_s, 0.6).clone() });
+      I.fx.play('clash', { gain: 1, rate: 0.7 });
+      I.fx.play('preHit', { gain: 0.8 });
+      I.fx.crashZoom(5, 0.25);
+      reelHit(X.reel, 1.3, 1);
+    }
+    // У героя в глазах на крупном плане вспыхивает сила
+    if (t > 0.9 && once('surge')) {
+      I.fx.play('swing', { gain: 0.8, rate: 0.6 });
+      W.audio?.laserBoostHit?.();
+    }
+    // Броня горит: брызги расплавленного металла летят вверх и в стороны, не на камеру
+    S.fx -= realDt;
+    const burst = t < 3.8 && t > 0.3 && S.fx <= 0;
+    if (burst) {
+      S.fx = t < 1.95 ? 0.1 : 0.05;
+      const k = smoothstep(1.95, 2.8, t);
+      _b.copy(UP).addScaledVector(D, -0.35).addScaledVector(_s, -0.5);
+      W.sparks.burst(_a.copy(X.c).addScaledVector(D, -0.4), Math.round(lerp(6, 18, k)), { size: [0.15, 0.7], speed: lerp(14, 30, k), life: [0.25, 0.8], color: 0xff6a30, dir: _b.clone() });
+      W.sparks.burst(X.c, Math.round(lerp(2, 7, k)), { size: [0.2, 0.8], speed: 20, life: [0.3, 1.0], color: 0xffd090, dir: D.clone() });
+      if (!fly && Math.random() < 0.3) reelHit(X.reel, 0.5, Math.floor(Math.random() * 3));
+    }
+    // Ноги у земли пашут асфальт, пока его продавливает
+    if (!fly && t > 1.95 && X.pos.y - gy < 1.5 && burst) {
+      W.dust.burst(X.pos, 1, { size: [0.5, 1.2], speed: 4, life: [0.5, 1.1], color: 0x8a8070, dir: D.clone() });
+      S.furrow += S.v * 0.05;
+      if (S.furrow > 3) { S.furrow = 0; I.fx.furrow(X.pos, 40); }
+    }
+    // Дым и раскалённые брызги за ним в полёте
+    S.smoke -= realDt;
+    if (fly && S.smoke <= 0) {
+      S.smoke = 0.04;
+      W.dust.burst(X.c, 2, { size: [2, 5], speed: 2, life: [1.2, 2.6], color: 0x2c2826, rise: 3 });
+      W.sparks.burst(X.c, t < 4 ? 6 : 3, { size: [0.3, 1.0], speed: 8, life: [0.3, 0.9], color: 0xff7a40 });
+    }
+    // Сквозь дома на пути
+    S.wreck -= realDt;
+    if (fly && S.wreck <= 0 && X.pos.y < 700) {
+      S.wreck = 0.08;
+      W.city.damageRadius(X.c.clone(), 9, 500, 40);
+    }
+
+    // ---- камера
+    const sh = this.shot, d = I.heroC.distanceTo(X.c);
+    if (t < 0.9) {
+      // Из-за плеча героя вдоль луча: он крупно с краю кадра, луч тянется к генералу и гонит его луч назад
+      const k = smoothstep(0, 0.9, t);
+      sh.pos.copy(I.heroC).addScaledVector(D, lerp(-4.6, -3.8, k)).addScaledVector(_s, 1.9).addScaledVector(UP, 0.75);
+      sh.look.lerpVectors(I.heroC, X.c, 0.38).addScaledVector(UP, 0.4);
+      sh.fov = lerp(44, 38, k) - Math.min(12, d * 0.04);
+    } else if (t < 1.8) {
+      // Герой в три четверти снизу: луч уходит из глаз мимо камеры
+      const k = smoothstep(0.9, 1.8, t);
+      P.laser.eyes(P, _a, _b);
+      _a.lerp(_b, 0.5);
+      // Вплотную за щекой: горящий глаз и луч, который уходит от него вдаль и сужается (поперёк кадра он лёг бы на всё)
+      sh.pos.copy(_a).addScaledVector(D, lerp(-1.05, -0.8, k)).addScaledVector(_s, lerp(0.62, 0.5, k)).addScaledVector(UP, 0.1);
+      sh.look.copy(_a).addScaledVector(D, 6).addScaledVector(_s, -0.55);
+      sh.fov = lerp(42, 36, k);
+    } else if (t < 3.3) {
+      // Генерал сбоку, чуть со стороны героя: блок ломается, его выгибает и тащит назад
+      const k = smoothstep(1.8, 3.3, t);
+      sh.pos.copy(X.c).addScaledVector(D, lerp(-3.4, -2.6, k)).addScaledVector(_s, lerp(6.2, 4.8, k)).addScaledVector(UP, lerp(0.2, 0.7, k));
+      sh.look.copy(X.c).addScaledVector(D, -0.6).addScaledVector(UP, -0.1);
+      sh.fov = lerp(38, 32, k);
+    } else {
+      // За героем и выше, вдоль луча (путь чист — луч до него дошёл): взрыв, и его уносит вдаль
+      const k = smoothstep(3.3, 5.2, t);
+      sh.pos.copy(I.heroC).addScaledVector(D, lerp(-5, -7, k)).addScaledVector(_s, 2.6).addScaledVector(UP, lerp(1.6, 2.6, k));
+      if (once('ots')) sh.look.copy(X.c);
+      sh.look.lerp(X.c, 1 - Math.exp(-7 * realDt));
+      sh.fov = lerp(40, 30, k);
+    }
+    sh.fov -= I.fx.zoom;
+    const cy = W.city.groundHeightAt(sh.pos.x, sh.pos.z, sh.pos.y + 1) + 1;
+    if (sh.pos.y < cy) sh.pos.y = cy;
+    if (t >= 5.2) this.endPierce();
+  }
+
+  endPierce() {
+    const I = this.inv, X = I.xarg, P = I.player, S = this.pierce, dir = S.dir.clone();
+    this.pierce = null;
+    P.beamHold = null;
+    P.laser.glowK = 1;
+    P.laserAim = null;
+    P.lockDir = null;
+    if (P.driven === this.still) P.driven = null;
+    X.poseQ = null;
+    X.anim.pierced = 0;
+    X.guardK = 0;
+    X.model.setRage(X.rage || 0);
+    I.fx.setLoop('beamLock', 0, 0.1);
+    I.timeScale = 1;
+    if (I.camRig.shot === this.shot) I.camRig.shot = null;
+    I.setCine(false);
+    if (!X.alive) return;
+    // Серию можно продолжить. Его не разгоняет заново: летит с той скоростью, что была, и кувыркается медленно
+    X.go('knock');
+    I.chain.open(X, dir, 'heavy', 1);
+    X.vel.copy(S.vel);
+    X.spinRate = S.side * 2;
   }
 
   // ---------------------------------------------------------------- падение с орбиты

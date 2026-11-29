@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ArcTrail } from './battlefx.js';
 import { groundHeight, inRiver } from '../world/layout.js';
+import { DEBRIS_CLEAR } from '../world/debris.js';
 import { clamp, lerp, smoothstep } from '../utils.js';
 
 // Второй отряд десанта громит город. Сначала это сцена после отказа на переговорах: генерал отправляет
@@ -13,6 +14,9 @@ const PER = 3;            // десантников в группе
 const UP = new THREE.Vector3(0, 1, 0);
 const _p0 = new THREE.Vector3(), _s = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3(), _c = new THREE.Vector3(), _r = new THREE.Vector3();
 const CRUISE = 150;       // м: ниже группа над районом не кружит
+const CIRCLE = 340;       // м/с: так быстро группа кружит над районом
+const TRANSIT = 1100;     // м/с: так быстро отряд летит вместе — из люка к своим местам и между районами, как молния
+const STRIKE = [650, 200]; // м/с: налёт, таран вдоль ряда и пике во время волны: от и плюс случайно до
 const ENGAGE = 250;       // м: герой ближе — вся группа бросает город и идёт на него
 const GAP = [4, 2.5];     // с между налётами группы: от и плюс случайно до. Чаще — обломки города нагружают кадр
 const SMASH_MAX = 3;      // столько секций пробивает налёт на башню
@@ -52,6 +56,7 @@ export class Raid {
 
   reset() {
     this.scene = null;
+    DEBRIS_CLEAR.on.value = 0;
     this.groups.length = 0;
     this.muffle(false);
     for (const k of this.list) { k.raid = null; k.trail.clear(); }
@@ -119,10 +124,10 @@ export class Raid {
   cruise(k, R, dt) {
     const g = R.group;
     if (!g) { R.mode = 'hold'; return; }
-    R.ang += dt * 110 / R.rad;
+    R.ang += dt * CIRCLE / R.rad;
     _e.set(g.c.x + Math.cos(R.ang) * R.rad, g.c.y + R.dy, g.c.z + Math.sin(R.ang) * R.rad);
-    _d.set(-Math.sin(R.ang), 0, Math.cos(R.ang)).multiplyScalar(110).addScaledVector(_e.sub(k.pos), 0.8).clampLength(0, 300);
-    k.vel.lerp(_d, 1 - Math.exp(-2.5 * dt));
+    _d.set(-Math.sin(R.ang), 0, Math.cos(R.ang)).multiplyScalar(CIRCLE).addScaledVector(_e.sub(k.pos), 1.2).clampLength(0, TRANSIT);
+    k.vel.lerp(_d, 1 - Math.exp(-3.5 * dt));
   }
 
   // Летит в точку и там кружит или висит
@@ -131,7 +136,7 @@ export class Raid {
     const l = _d.length();
     if (l < 25) { R.mode = R.group ? 'cruise' : R.next; return; }
     _d.divideScalar(l).multiplyScalar(Math.min(R.speed, l * 2));
-    k.vel.lerp(_d, 1 - Math.exp(-3 * dt));
+    k.vel.lerp(_d, 1 - Math.exp(-4 * dt));
   }
 
   // Налёт на башню: идёт в цель и по прямой насквозь, потом уходит вверх
@@ -182,8 +187,8 @@ export class Raid {
     _d.copy(R.dir).setY(0);
     if (_d.lengthSq() < 1e-3) _d.set(1, 0, 0);
     // Почти вертикально: над крышами, а не сквозь весь квартал
-    _d.normalize().multiplyScalar(70).addScaledVector(UP, 230);
-    k.vel.lerp(_d, 1 - Math.exp(-2.5 * dt));
+    _d.normalize().multiplyScalar(160).addScaledVector(UP, 600);
+    k.vel.lerp(_d, 1 - Math.exp(-3.5 * dt));
     const top = R.group ? R.group.c.y : CRUISE;
     if (k.pos.y > top * 0.85 || R.t > 4) { R.mode = R.group ? 'cruise' : 'hold'; R.t = 0; }
   }
@@ -231,7 +236,7 @@ export class Raid {
     k.state = 'raid';
     k.root.visible = true;
     k.raid = k.raid?.mode === 'idle' ? Object.assign(k.raid, { mode: 'hold' }) : this.newRaid('hold');
-    k.vel.copy(face).multiplyScalar(90).addScaledVector(UP, -40);
+    k.vel.copy(face).multiplyScalar(170).addScaledVector(UP, -50);
     k.trail.clear();
   }
 
@@ -479,7 +484,7 @@ export class Raid {
     R.group = g;
     if (R.mode === 'run' || R.mode === 'line' || R.mode === 'dive') return;
     R.mode = 'go';
-    R.speed = 320;
+    R.speed = TRANSIT;
     R.to.set(g.c.x + Math.cos(R.ang) * R.rad, g.c.y + R.dy, g.c.z + Math.sin(R.ang) * R.rad);
   }
 
@@ -507,14 +512,14 @@ export class Raid {
       const r = Math.random();
       if (r < 0.15) {
         const at = this.streetPoint(g.c, DISTRICT_R);
-        if (at) { this.startDive(free, at); continue; }
+        if (at) { this.startDive(free, at, STRIKE[0] + Math.random() * STRIKE[1]); continue; }
       }
       if (r < 0.9) {
         const L = this.pickLine(g.c, DISTRICT_R, 520, 8, true);
-        if (L) { this.startLine(free, L, 320 + Math.random() * 100); continue; }
+        if (L) { this.startLine(free, L, STRIKE[0] + Math.random() * STRIKE[1]); continue; }
       }
       const t = this.pickSeg(g.c, DISTRICT_R, 25);
-      if (t) { this.startRun(free, t, 300 + Math.random() * 160); continue; }
+      if (t) { this.startRun(free, t, STRIKE[0] + Math.random() * STRIKE[1]); continue; }
       // Ломать здесь больше нечего: группа уходит в другой район
       g.c = this.pickDistrict(this.groups.filter((o) => o !== g).map((o) => o.c));
       for (const k of g.members) if (k.state === 'raid') this.sendTo(k, g);
@@ -694,7 +699,7 @@ export class Raid {
       this.launch(k, _e.copy(S.from).addScaledVector(S.dirC, (i % 4) * 3).add(_r.set((i % 2 ? 1 : -1) * (4 + i), -i * 1.5, 0)), S.dirC);
       k.raid.mode = 'go';
       k.raid.to.copy(to);
-      k.raid.speed = 360;
+      k.raid.speed = TRANSIT;
       k.raid.next = 'hold';
       if (i % 3 === 0) I.fx.play('rush', { gain: 0.6, pos: k.c });
     };
@@ -703,7 +708,7 @@ export class Raid {
         if (k.raid.mode !== 'hold') continue;
         const line = this.pickLine(S.center, r, 520, 5, true);
         // Фон: следы над городом, дома вдали без настоящих обвалов
-        if (line) { this.startLine(k, line, 380, 6); k.raid.bg = true; }
+        if (line) { this.startLine(k, line, 900, 6); k.raid.bg = true; }
       }
     };
     at('say', 0.3, () => I.say('Сначала город. Пусть видит, от чего он отказался.', 3.2, true));
@@ -729,7 +734,7 @@ export class Raid {
     for (let i = 5; i <= 10; i++) {
       at(`x${i}`, 16.9 + (i - 5) * 0.55, () => {
         const line = this.pickLine(S.center, 480, 600, 6, true);
-        if (line) this.startLine(L[i], line, 380, 5);
+        if (line) this.startLine(L[i], line, 900, 5);
       });
     }
     at('loose1', 17.4, () => loose(600));
@@ -876,6 +881,10 @@ export class Raid {
     const gy = Math.max(0, groundHeight(pos.x, pos.z)) + 1;
     if (pos.y < gy) pos.y = gy;
     this.place(pos, look, fov - I.fx.zoom, rate, realDt);
+    // Обломки не загораживают то, на что смотрит камера
+    DEBRIS_CLEAR.on.value = 1;
+    DEBRIS_CLEAR.a.value.copy(this.shot.pos);
+    DEBRIS_CLEAR.b.value.copy(this.shot.look);
   }
 
   // Пепел вокруг героя: медленно падает сверху
@@ -912,6 +921,7 @@ export class Raid {
     const I = this.inv, P = I.player;
     if (!this.scene) return;
     this.scene = null;
+    DEBRIS_CLEAR.on.value = 0;
     this.muffle(false);
     I.timeScale = 1;
     I.slowT = 0;

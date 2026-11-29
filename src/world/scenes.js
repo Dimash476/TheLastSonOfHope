@@ -351,6 +351,17 @@ export class Scenes {
     }, 1400);
   }
 
+  // Холодное дыхание по горящей машине — огонь гаснет, как от задувания
+  douseCone(o, d, len, spread) {
+    const S = this.cur;
+    if (!S || S.kind !== 'fire' || S.out || S.done) return;
+    const along = _v.subVectors(S.car.pos, o).dot(d);
+    if (along < 0 || along > len + 4) return;
+    if (_v.addScaledVector(d, -along).length() > 3 + along * spread) return;
+    S.out = true;
+    S.burn.life = S.burn.t;
+  }
+
   blow(P) {
     const W = this.world, S = this.cur, c = S.car;
     S.out = true;

@@ -7,6 +7,7 @@ export class Fire {
     this.flames = new Particles(scene, { max: 2500, additive: true, color: 0xff7a22, drag: 1.5 });
     this.smoke = smoke; // общая система пыли — дым рисуем ей же
     this.emitters = [];
+    this.smokeK = 1;    // доля дыма: сцена может прибрать его, чтобы было видно небо
     this._p = new THREE.Vector3();
   }
 
@@ -39,7 +40,7 @@ export class Fire {
         e.acc -= 1;
         this._p.set(e.pos.x + (Math.random() - 0.5) * 2 * e.size, e.pos.y + 0.5, e.pos.z + (Math.random() - 0.5) * 2 * e.size);
         this.flames.burst(this._p, 1, { size: [1.5 * e.size, 3.5 * e.size], speed: 1.5, life: [0.5, 1.1], color: Math.random() < 0.5 ? 0xff8a2a : 0xffc04a, rise: 9 });
-        if (Math.random() < 0.35) {
+        if (Math.random() < 0.35 * this.smokeK) {
           this._p.y += 2 * e.size;
           this.smoke.burst(this._p, 1, { size: [5 * e.size, 12 * e.size], speed: 1.5, life: [5, 10], color: 0x2c2825, rise: 10, alpha: 0.46, plume: true });
         }
@@ -48,6 +49,20 @@ export class Fire {
     this.flames.update(dt);
   }
 
+  // Холодное дыхание гасит огонь в конусе (o, d, длина len, раскрытие spread): шипит и уходит паром
+  douseCone(o, d, len, spread) {
+    const p = this._p;
+    for (const e of this.emitters) {
+      if (e.doused) continue;
+      const along = p.subVectors(e.pos, o).dot(d);
+      if (along < 0 || along > len + 3 * e.size) continue;
+      if (p.addScaledVector(d, -along).length() > 2 * e.size + along * spread) continue;
+      e.doused = true;
+      e.life = Math.min(e.life, e.t + 0.6);
+      this.smoke.burst(p.copy(e.pos).setY(e.pos.y + 1), Math.round(10 * e.size), { size: [3 * e.size, 7 * e.size], speed: 3, life: [1.5, 3], color: 0xe4e8ec, rise: 4, alpha: 0.45 });
+    }
+  }
+
   setScale(h, fov) { this.flames.setScale(h, fov); }
-  clear() { this.emitters.length = 0; this.flames.clear(); }
+  clear() { this.emitters.length = 0; this.flames.clear(); this.smokeK = 1; }
 }

@@ -7,7 +7,7 @@
 
 const SPEED_OF_SOUND = 343;
 // Громкость своей музыки из music/: идёт мимо общего выхода, поэтому равняется на эффекты отдельно
-export const MUSIC_VOLUME = 0.7;
+export const MUSIC_VOLUME = 0.55;
 // Дистанции «шин»: звук идёт в ближайшую по расстоянию (постоянные каналы, без лишних узлов)
 const BUS_DIST = [0, 30, 70, 150, 300, 600, 1200, 2500];
 const MAX_VOICES = 200;
@@ -29,6 +29,8 @@ export class GameAudio {
     this.musicAllowed = false; // треки из music/ (саундтрек боя) играют только во Вторжении, см. allowMusic
     this.themeOn = false;    // тема боя звучит: фоновая музыка игры молчит
     this.music = null;
+    this.musicDuck = 0;      // 0..1: насколько своя музыка ушла под громкий звук мира (duckMusic)
+    this.musicDuckEnd = 0;
     this.listener = null; // позиция камеры (Vector3), задаётся снаружи
     this.listenerRight = null; // направление «вправо» от камеры — для панорамы
     this.voices = 0;
@@ -41,7 +43,12 @@ export class GameAudio {
 
   init() {
     if (this.ctx) { this.ctx.resume(); this.music?.paused && this.musicOn && !this.musicHold && this.musicAllowed && this.music.play().catch(() => {}); return; }
-    const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // Буфер звука побольше обычного (~10 мс): когда кадр тяжёлый и звуков много, звуковой поток успевает
+    // и звук не рвётся и не заикается. Задержка остаётся незаметной (десятки мс)
+    const AC = window.AudioContext || window.webkitAudioContext;
+    let ctx;
+    try { ctx = new AC({ latencyHint: 'balanced' }); } catch { ctx = new AC(); }
+    this.ctx = ctx;
     // Браузер может приостановить звук (переключение окна, гарнитура) — сразу возобновляем
     ctx.onstatechange = () => { if (ctx.state !== 'running' && ctx.state !== 'closed' && !this.paused) ctx.resume().catch(() => {}); };
     this.buildOutput();
@@ -369,6 +376,40 @@ export class GameAudio {
   }
 
   // Усиление луча 0..1: основной рёв садится ниже и грязнее, снизу добавляется свой слой
+  // Холодное дыхание: широкий выдох (шум через полосу) и сверху ледяное шипение.
+  // power 0..1 — сила выдоха, boost 0..1 — метель: ниже, гуще, с завыванием ветра
+  buildBreath() {
+    const ctx = this.ctx;
+    this.breathOut = ctx.createGain(); this.breathOut.gain.value = 0.8;
+    this.breathOut.connect(this.master);
+    const a = ctx.createBufferSource(); a.buffer = this.noise; a.loop = true;
+    this.breathBp = ctx.createBiquadFilter(); this.breathBp.type = 'bandpass'; this.breathBp.frequency.value = 900; this.breathBp.Q.value = 0.6;
+    this.breathGain = ctx.createGain(); this.breathGain.gain.value = 0;
+    a.connect(this.breathBp).connect(this.breathGain).connect(this.breathOut); a.start();
+    const h = ctx.createBufferSource(); h.buffer = this.noise; h.loop = true;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 6000;
+    this.frostGain = ctx.createGain(); this.frostGain.gain.value = 0;
+    h.connect(hp).connect(this.frostGain).connect(this.breathOut); h.start();
+    // Метель: низкий ветер, полоса гуляет вверх-вниз
+    const w = ctx.createBufferSource(); w.buffer = this.brown || this.noise; w.loop = true;
+    const wbp = ctx.createBiquadFilter(); wbp.type = 'bandpass'; wbp.frequency.value = 320; wbp.Q.value = 2.5;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.7;
+    const lg = ctx.createGain(); lg.gain.value = 140;
+    lfo.connect(lg).connect(wbp.frequency); lfo.start();
+    this.blizzGain = ctx.createGain(); this.blizzGain.gain.value = 0;
+    w.connect(wbp).connect(this.blizzGain).connect(this.breathOut); w.start();
+  }
+
+  setBreath(power, boost = 0) {
+    if (!this.ctx) return;
+    if (!this.breathOut) { if (power < 0.01) return; this.buildBreath(); }
+    const t = this.ctx.currentTime, k = power > 0.01 ? 0.06 : 0.15;
+    this.breathBp.frequency.setTargetAtTime(900 - 350 * boost, t, 0.1);
+    this.breathGain.gain.setTargetAtTime(power * (0.22 + 0.18 * boost), t, k);
+    this.frostGain.gain.setTargetAtTime(power * (0.03 + 0.03 * boost), t, k);
+    this.blizzGain.gain.setTargetAtTime(power * boost * 0.6, t, k);
+  }
+
   setLaserBoost(k) { this.laserBoost = k; }
 
   setLaser(charge, power) {
@@ -475,7 +516,9 @@ export class GameAudio {
     this.windGain.disconnect(); this.windGain.connect(this.master);
     this.rainGain.disconnect(); this.rainGain.connect(this.master);
     this.chargeGain.disconnect(); this.chargeGain.connect(this.master);
+    if (this.chargeAirGain) { this.chargeAirGain.disconnect(); this.chargeAirGain.connect(this.master); }
     if (this.laserOut) { this.laserOut.disconnect(); this.laserOut.connect(this.master); }
+    if (this.breathOut) { this.breathOut.disconnect(); this.breathOut.connect(this.master); }
     this.voices = 0;
   }
 
@@ -549,6 +592,13 @@ export class GameAudio {
     this.musicHold = false;
     this.playTrack(this.trackIndex + 1);
     return decodeURIComponent(this.tracks[this.trackIndex].split('/').pop());
+  }
+
+  // Громкий звук мира (рушится корабль): своя музыка на hold секунд уходит под него, k 0..1, потом плавно возвращается
+  duckMusic(k, hold = 1) {
+    if (!this.ctx) return;
+    this.musicDuck = Math.max(this.musicDuck, k);
+    this.musicDuckEnd = Math.max(this.musicDuckEnd, this.ctx.currentTime + hold);
   }
 
   toggleMusic() {
@@ -788,6 +838,30 @@ export class GameAudio {
     this.chargeFilter.frequency.setTargetAtTime(150 + k * 500, t, 0.05);
   }
 
+  // Воздух втягивается в кулак при зарядке: шум, полоса которого поднимается с зарядом (строится при первом заряде)
+  setChargeAir(k) {
+    if (!this.ctx) return;
+    if (!this.chargeAirGain) {
+      if (k <= 0) return;
+      const ctx = this.ctx, n = ctx.createBufferSource();
+      n.buffer = this.noise; n.loop = true;
+      this.chargeAirBp = ctx.createBiquadFilter(); this.chargeAirBp.type = 'bandpass'; this.chargeAirBp.Q.value = 1.4; this.chargeAirBp.frequency.value = 300;
+      this.chargeAirGain = ctx.createGain(); this.chargeAirGain.gain.value = 0;
+      n.connect(this.chargeAirBp).connect(this.chargeAirGain).connect(this.master); n.start();
+    }
+    const t = this.ctx.currentTime;
+    this.chargeAirBp.frequency.setTargetAtTime(280 + 1700 * k * k, t, 0.08);
+    this.chargeAirGain.gain.setTargetAtTime(k > 0 ? 0.03 + 0.11 * k : 0, t, k > 0 ? 0.08 : 0.04);
+  }
+
+  // Заряд полный: высокий звон с низким ударом под ним
+  chargeFull() {
+    this.tone({ dur: 0.9, from: 1320, to: 1250, gain: 0.07, type: 'sine' });
+    this.tone({ dur: 0.7, from: 1980, to: 1900, gain: 0.03, type: 'sine', delay: 0.01 });
+    this.tone({ dur: 0.45, from: 90, to: 38, gain: 0.35, type: 'sine' });
+    this.noiseBurst({ dur: 0.25, freq: 2400, type: 'bandpass', gain: 0.12, q: 2 });
+  }
+
   thunder() {
     if (!this.ctx) return;
     const o = this.out(null);
@@ -807,10 +881,16 @@ export class GameAudio {
     this.windGain.gain.setTargetAtTime(paused ? 0 : (0.02 + k * 0.35) * (1 - inSpace), t, 0.1);
     this.windFilter.frequency.setTargetAtTime(250 + Math.min(speed, 2000) * 2.5, t, 0.1);
     this.rainGain.gain.setTargetAtTime(paused ? 0 : rain * 0.12, t, 0.3);
+    // Музыка из music/ идёт мимо общего выхода: под громким звуком её приглушаем здесь, возвращается за ~1,5 с
+    const mdt = Math.min(0.1, t - (this.musicT || t));
+    this.musicT = t;
+    if (t > this.musicDuckEnd) this.musicDuck = Math.max(0, this.musicDuck - mdt / 1.5);
+    if (this.music) this.music.volume = MUSIC_VOLUME * (1 - this.musicDuck);
     this.updateAmbience(paused);
     if (paused) {
       this.setCharge(0);
       if (this.laserOut) this.setLaser(0, 0);
+      if (this.breathOut) this.setBreath(0, 0);
     }
   }
 }

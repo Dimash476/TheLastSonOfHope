@@ -86,6 +86,8 @@ export class Soldier extends Kin {
 
   // Попадание: kind — punch | heavy | slam | ram | laser | throw | car; power 0..1
   receive(kind, power, point, dir) {
+    // Его держит комбо героя: исход решает сцена
+    if (this.comboLock) return true;
     if (!this.alive || this.state === 'down' || this.state === 'gone' || this.state === 'wait') return false;
     const I = this.inv;
     I.onFirstBlood();
@@ -169,8 +171,8 @@ export class Soldier extends Kin {
       if (this.knock <= 0 && this.alive) { this.knock = 0; this.grounded = false; }
       if (this.knock <= 0 && !this.alive) this.knock = 0.5;   // тело летит, пока не упадёт
     } else if (this.state === 'retreat') {
-      // Строем обратно на корабль
-      this.inv.ship.bellyPos(_v);
+      // Строем обратно на корабль (после победы героя — на флагман)
+      (this.inv.boardTo || this.inv.ship).bellyPos(_v);
       _d.subVectors(_v, this.pos);
       const l = _d.length();
       _d.divideScalar(l || 1);
@@ -345,7 +347,8 @@ export class Soldier extends Kin {
     const d = hero.center.distanceTo(point);
     if (d < DIVE_R && hero.dashT <= 0) {
       const k = 1 - d / DIVE_R;
-      I.hurtHero(DIVE_DMG * (0.45 + 0.55 * k), I.fastHero() ? null : _v.subVectors(hero.center, point).setY(4).normalize().multiplyScalar(40 + 90 * k).clone(), false, 0);
+      // Десант ранит, но не отбрасывает и не тормозит героя
+      I.hurtHero(DIVE_DMG * (0.45 + 0.55 * k), null, false, 0);
     } else if (d < DIVE_R) I.onDodge(this);
     this.grounded = point.y <= this.groundY + 2;
     this.landT = 0.8;
@@ -369,8 +372,7 @@ export class Soldier extends Kin {
     if (dist < 3.8) {
       if (I.player.dashT > 0) I.onDodge(this);
       else {
-        const kick = _v.copy(this.aim).setY(Math.max(this.aim.y, 0.18)).normalize();
-        I.hurtHero(SHOULDER_DMG, I.fastHero() ? null : kick.clone().multiplyScalar(lerp(320, 600, sk)), false, 0);
+        I.hurtHero(SHOULDER_DMG, null, false, 0);
         this.hitFX(I.heroC, this.aim, 0.8);
         I.fx.thud(0.8);
       }

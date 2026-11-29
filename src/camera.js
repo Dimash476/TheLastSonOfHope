@@ -97,13 +97,15 @@ export class ThirdPersonCamera {
     // Сцены Вторжения всё равно снимаются своим кадром
     const first = this.first && !this.shot;
     player.firstPerson = first;
+    // Кадр сцены «глазами героя» (shot.eyes): голова и плащ так же убраны
+    const hide = first || !!this.shot?.eyes;
     const cape = player.model?.cape?.mesh;
-    if (cape) cape.visible = !first;
+    if (cape) cape.visible = !hide;
     // Руки в кадре ближе прежней ближней плоскости — от первого лица она ближе; голову сжимаем в точку, чтобы не лезла в кадр
     this.baseNear ??= this.camera.near;
-    this.camera.near = first ? 0.12 : this.baseNear;
+    this.camera.near = hide ? 0.12 : this.baseNear;
     const head = player.model?.skinned?.bone('Head');
-    if (head) head.scale.setScalar(first ? 0.001 : 1);
+    if (head) head.scale.setScalar(hide ? 0.001 : 1);
     if (first) {
       if (head) head.getWorldPosition(_b).sub(player.pos);
       else _b.set(0, 1.6, 0);
