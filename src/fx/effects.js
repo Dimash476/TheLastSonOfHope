@@ -296,7 +296,8 @@ export class Effects {
 
     // Вход в атмосферу: быстро вниз сквозь верхние слои
     const alt = player.pos.y;
-    const heat = smoothstep(900, 3000, -player.vel.y) * smoothstep(2500, 9000, alt) * (1 - smoothstep(30000, 50000, alt));
+    // Сцена падения во Вторжении рисует свой огонь вокруг обоих (sceneFire)
+    const heat = player.sceneFire ? 0 : smoothstep(900, 3000, -player.vel.y) * smoothstep(2500, 9000, alt) * (1 - smoothstep(30000, 50000, alt));
     this.heat.visible = heat > 0.02;
     if (this.heat.visible) {
       const dir = player.vel.clone().normalize();
@@ -308,7 +309,7 @@ export class Effects {
       }
     }
     const m = speed / MACH;
-    const peak = player.captured || player.calm ? 0 : smoothstep(0.85, 1.0, m) * (1 - smoothstep(1.05, 1.6, m) * 0.75);
+    const peak = player.captured || player.calm || player.sceneFire ? 0 : smoothstep(0.85, 1.0, m) * (1 - smoothstep(1.05, 1.6, m) * 0.75);
     this.conePeak = peak;
     this.coneMat.uniforms.uTime.value = this.time;
     this.cone.visible = peak > 0.01;

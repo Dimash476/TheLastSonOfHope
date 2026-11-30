@@ -17,7 +17,7 @@ export function createInputState() {
     lookDX: 0,       // накопленное смещение камеры за кадр (пиксели)
     lookDY: 0,
     punch: false,    // одиночный удар (срабатывает один кадр)
-    combo: 0,        // ЛКМ с зажатой цифрой 1–3: номер комбо (один кадр)
+    combo: 0,        // ЛКМ с зажатой цифрой 1–5: номер комбо (один кадр)
     heavyHeld: false,// мощный удар: зарядка, пока true; удар при отпускании
     slam: false,     // удар о землю (один кадр)
     slamHeld: false, // X удерживается: пике продолжается, отпустили — остановка
@@ -86,7 +86,8 @@ export class KeyboardMouseSource {
         state.lmbHeld = true;
         // С зажатым Z или Y это не удар, а усиление лазера или дыхания
         if (!this.keys.has('KeyZ') && !this.keys.has('KeyY')) state.punch = true;
-        state.combo = this.keys.has('Digit1') ? 1 : this.keys.has('Digit2') ? 2 : this.keys.has('Digit3') ? 3 : this.keys.has('Digit4') ? 4 : 0;
+        state.combo = 0;
+        for (let i = 1; i <= 5 && !state.combo; i++) if (this.keys.has('Digit' + i)) state.combo = i;
       }
       if (e.button === 2) state.heavyHeld = true;
     });

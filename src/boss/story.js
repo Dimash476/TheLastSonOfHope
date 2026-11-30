@@ -5,6 +5,8 @@ import { groundHeight, inRiver } from '../world/layout.js';
 import { SPACE } from '../config.js';
 import { clamp, lerp, smoothstep } from '../utils.js';
 import { spaceK } from './kin.js';
+import { EntryFire } from './entryfire.js';
+import { Streak } from './streak.js';
 
 // Что происходит в бою помимо ударов. Всё это его часть, а не задания: никаких шкал и кнопок на экране,
 // герой делает то же, что и всегда (бьёт, уворачивается, стреляет), а итог виден в кадре.
@@ -18,65 +20,16 @@ import { spaceK } from './kin.js';
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS = new THREE.Vector3(1, 0, 0);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _s = new THREE.Vector3();
-const _q = new THREE.Quaternion();
-
-// Огонь вокруг падающих тел: конус с вершиной у того, кто летит ниже
-class Plasma {
-  constructor(scene) {
-    this.u = { uHot: { value: 0 }, uTime: { value: 0 } };
-    const geo = new THREE.CylinderGeometry(0.15, 1, 1, 28, 12, true).translate(0, -0.5, 0);
-    const m = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false, uniforms: this.u,
-      vertexShader: `
-        varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-        void main() {
-          vUv = uv;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vN = normalize(normalMatrix * normal);
-          vV = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: `
-        uniform float uHot; uniform float uTime; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-        float n(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-        float fbm(vec2 p) {
-          vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          float a = mix(mix(n(i), n(i + vec2(1, 0)), f.x), mix(n(i + vec2(0, 1)), n(i + vec2(1, 1)), f.x), f.y);
-          return a;
-        }
-        void main() {
-          float along = 1.0 - vUv.y;
-          float tear = fbm(vec2(vUv.x * 18.0, along * 5.0 - uTime * 7.0)) * 0.6 + fbm(vec2(vUv.x * 42.0, along * 12.0 - uTime * 13.0)) * 0.4;
-          float rim = pow(1.0 - abs(dot(vN, vV)), 1.4);
-          float body = (1.0 - smoothstep(0.1, 1.0, along)) * smoothstep(0.32 * along, 0.95, tear + rim * 0.55);
-          vec3 hot = mix(vec3(6.0, 4.6, 3.2), vec3(5.0, 1.5, 0.3), smoothstep(0.0, 0.35, along));
-          hot = mix(hot, vec3(1.4, 0.16, 0.04), smoothstep(0.35, 0.85, along));
-          gl_FragColor = vec4(hot * body * uHot, body * uHot);
-        }`,
-    });
-    this.mesh = new THREE.Mesh(geo, m);
-    this.mesh.frustumCulled = false;
-    this.mesh.visible = false;
-    scene.add(this.mesh);
-  }
-
-  // tip — вершина, dir — куда летят, hot 0..1
-  update(tip, dir, hot, dt) {
-    this.mesh.visible = hot > 0.01;
-    if (!this.mesh.visible) return;
-    this.u.uHot.value = hot;
-    this.u.uTime.value += dt;
-    this.mesh.position.copy(tip);
-    this.mesh.quaternion.setFromUnitVectors(UP, dir);
-    const r = 3.4 + 5 * hot, l = 24 + 46 * hot;
-    this.mesh.scale.set(r, l, r);
-  }
-}
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const FALL_HALF = 0.34;   // м: от середины пары до каждого — грудь в грудь
+const FALL_SHOTS = [0, 0.15, 0.33, 0.5, 0.66, 0.85];   // доли падения: где режется кадр
 
 export class Story {
   constructor(inv) {
     this.inv = inv;
-    this.plasma = new Plasma(inv.scene);
+    this.plasma = new EntryFire(inv.scene);
+    // След падения: в дальних планах — огненная черта через всё небо
+    this.fallTrail = new Streak(inv.scene, { color: [1.9, 0.6, 0.14], core: [3.4, 2.2, 1.0], n: 160, life: 1.6, width: 2.6, minW: 0.5 });
     this.shot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 55 };
     this.mid = new THREE.Vector3();
     this.prevMid = new THREE.Vector3();
@@ -90,6 +43,7 @@ export class Story {
   }
 
   reset() {
+    if (this.fall) this.letGo();
     this.fall = null;
     this.aft = null;
     this.fallDone = false;
@@ -110,7 +64,8 @@ export class Story {
     this.saidDuel = false;
     this.saidShip = false;
     this.duelTime = 0;
-    this.plasma.mesh.visible = false;
+    this.plasma.hide();
+    this.fallTrail.clear();
     this.$radio.classList.add('hidden');
   }
 
@@ -181,11 +136,13 @@ export class Story {
     P.laser.glowK = 1;
     P.lockDir = null;
     if (this.pierce) { X.model.setRage(X.rage || 0); X.anim.pierced = 0; X.guardK = 0; }
+    if (this.fall) this.letGo();
     this.fall = null;
     this.aft = null;
     this.lock = null;
     this.pierce = null;
-    this.plasma.mesh.visible = false;
+    this.plasma.hide();
+    this.fallTrail.clear();
     I.fx.setLoop('entry', 0, 0.1);
     I.fx.setLoop('beamLock', 0, 0.1);
     if (I.camRig.shot === this.shot) I.camRig.shot = null;
@@ -204,6 +161,8 @@ export class Story {
     }
     if (!this.bombOn) {
       if (X.hp > XARG_HP * 0.9 && this.duelTime < 35) return;
+      // Посреди комбо он не командует кораблём: скажет, когда сцена кончится
+      if (I.combo.on) return;
       this.bombOn = true;
       this.bombT = 2.5;
       I.say('Ты бережёшь их? Корабль, огонь по городу.', 3.6);
@@ -712,7 +671,7 @@ export class Story {
     to.y = Math.max(0, groundHeight(to.x, to.z));
     const y0 = this.mid.y, drop = y0 - to.y, T = clamp(y0 / 3600, 8, 12);
     this.fall = {
-      t: 0, T, u: 0, to, from: this.mid.clone(), y0, top: 0, ang: Math.random() * 6,
+      t: 0, T, u: 0, to, from: this.mid.clone(), y0, top: -0.4, topS: -0.4, ang: Math.random() * 6,
       B: Math.min(700 * T, drop * 0.7), A: 0, hitT: -1, xT: 1, xHit: -1, hot: 0, cam: 0, cut: -1,
     };
     this.fall.A = drop - this.fall.B;
@@ -761,24 +720,35 @@ export class Story {
     const speed = _a.length() / Math.max(rdt, 1e-3);
     if (speed > 1) this.fallDir.lerp(_a.normalize(), 1 - Math.exp(-5 * rdt)).normalize();
     const D = this.fallDir;
-    // Сцепились и кувыркаются. Кто выше, тот ближе к небу; кто ниже — того и бьёт о землю
-    F.ang += rdt * 1.1;
+    // Сцепились грудь в грудь и медленно вращаются вокруг оси падения. Кто сверху — давит рукой на горло,
+    // нижнего несёт спиной к земле. Перевернуть можно только ударом
+    F.ang += rdt * 0.45;
+    F.topS += (F.top - F.topS) * (1 - Math.exp(-5 * rdt));
     _s.crossVectors(D, AXIS);
     if (_s.lengthSq() < 0.02) _s.set(0, 0, 1);
     _s.normalize().applyAxisAngle(D, F.ang);
-    const half = 0.74;
-    _b.copy(this.mid).addScaledVector(_s, half).addScaledVector(D, -F.top * 0.9);
-    _c.copy(this.mid).addScaledVector(_s, -half).addScaledVector(D, F.top * 0.9);
+    // Бок о бок они только на миг переворота: уже при небольшом перевесе один над другим
+    const th = Math.acos(clamp(F.topS * 3, -1, 1));
+    _d.copy(D).multiplyScalar(-Math.cos(th)).addScaledVector(_s, Math.sin(th)).normalize();
+    _b.copy(this.mid).addScaledVector(_d, FALL_HALF);
+    _c.copy(this.mid).addScaledVector(_d, -FALL_HALF);
     P.pos.copy(_b).addScaledVector(UP, -1);
     X.pos.copy(_c).addScaledVector(UP, -1);
     _a.copy(D).multiplyScalar(speed);
     P.vel.copy(_a);
     X.vel.copy(_a);
-    _d.subVectors(_c, _b).normalize();
+    _d.negate();
     P.lockDir = (P.lockDir || new THREE.Vector3()).copy(_d);
-    P.poseQ.copy(blowQuat(_q, _d, 0.1));
-    X.poseQ.copy(blowQuat(_q, _d.negate(), 0.1));
+    _q2.setFromAxisAngle(D, F.ang);
+    P.poseQ.copy(blowQuat(_q, _d, 0.05)).premultiply(_q2);
+    X.poseQ.copy(blowQuat(_q, _d.negate(), 0.05)).premultiply(_q2);
     X.anim.lift = 0;
+    const heroUp = F.topS > 0;
+    P.sceneFire = true;
+    P.gripping = heroUp;
+    P.anim.choke = heroUp ? 0 : 1;
+    X.anim.grip = heroUp ? 0 : 1;
+    X.anim.choke = heroUp ? 1 : 0;
 
     // Те же удары, что и всегда: кто бьёт, тот и оказывается сверху
     if (input.punch && (P.punchT < 0 || P.punchT > 0.38)) {
@@ -821,37 +791,88 @@ export class Story {
     P.hitstop = Math.min(P.hitstop, 0.08);
   }
 
-  // То, что идёт с падением кадр за кадром: огонь, звук, камера
+  // То, что идёт с падением кадр за кадром: огонь, след, звук, камера
   fallFrame(realDt) {
-    const I = this.inv, F = this.fall, D = this.fallDir, y = this.mid.y;
-    const hot = smoothstep(52000, 30000, y) * smoothstep(1500, 6000, y);
+    const I = this.inv, F = this.fall, D = this.fallDir, y = this.mid.y, P = I.player, X = I.xarg;
+    // Первую секунду — тишина и изгиб Земли, потом воздух вспыхивает и горит до самого города
+    const hot = smoothstep(46000, 30000, y) * smoothstep(250, 1400, y) * smoothstep(0.05, 0.2, F.u);
     F.hot += (hot - F.hot) * (1 - Math.exp(-3 * realDt));
-    _a.copy(this.mid).addScaledVector(D, Math.abs(F.top) * 0.9 + 1.5);
-    this.plasma.update(_a, D, F.hot, realDt);
+    this.plasma.update(realDt, this.mid, D, F.hot, 1);
     I.fx.setLoop('entry', 0.3 + 0.7 * F.hot, 0.5);
-    if (F.hot > 0.3 && Math.random() < realDt * 30) I.world.sparks.burst(_a, 3, { size: [0.3, 1], speed: 24, life: [0.2, 0.7], color: 0xffa050, dir: D.clone().multiplyScalar(-0.9) });
-    // Камера: вплотную → снизу навстречу → сверху, город летит в кадр
-    const u = F.u, st = u < 0.34 ? 0 : u < 0.68 ? 1 : 2;
+    if (F.hot > 0.05) {
+      if (!F.tp) F.tp = this.mid.clone();
+      for (let i = 1; i <= 4; i++) this.fallTrail.add(_a.lerpVectors(F.tp, this.mid, i / 4), (1 - i / 4) * realDt);
+      F.tp.copy(this.mid);
+    }
+    // Рамка кадров — по оси падения, не вращается вместе с телами
+    const S = _s.crossVectors(D, AXIS);
+    if (S.lengthSq() < 0.02) S.set(0, 0, 1);
+    S.normalize();
+    const Wv = _c.crossVectors(S, D).normalize();
+    let st = 0;
+    while (st < FALL_SHOTS.length - 1 && F.u >= FALL_SHOTS[st + 1]) st++;
+    const k = (F.u - FALL_SHOTS[st]) / ((FALL_SHOTS[st + 1] ?? 1) - FALL_SHOTS[st]);
+    if (F.cut !== st) {
+      F.cut = st;
+      if (st === 1) I.fx.play('flyby', { gain: 1.1, rate: 0.55 });
+      if (st === 4) I.fx.play('sonicBoom', { gain: 0.8, rate: 0.6 });
+    }
+    const sh = this.shot, m = this.mid, heroUp = F.topS > 0;
+    const upC = heroUp ? I.heroC : X.c, lowC = heroUp ? X.c : I.heroC;
     let fov = 50;
-    _s.crossVectors(D, AXIS).normalize();
-    if (st === 0) _b.copy(_s).multiplyScalar(5.6).addScaledVector(D, -1.4);
-    else if (st === 1) { _b.copy(D).multiplyScalar(8.5).addScaledVector(_s, 3.2); fov = 58; }
-    else { _b.copy(D).multiplyScalar(-6.4).addScaledVector(_s, 2.4); fov = 72; }
-    if (F.cut !== st) { F.cut = st; this.camOff.copy(_b); }
-    this.camOff.lerp(_b, 1 - Math.exp(-3 * realDt));
-    this.shot.pos.copy(this.mid).add(this.camOff);
-    if (st === 2) this.shot.look.copy(this.mid).addScaledVector(D, 14);
-    else this.shot.look.copy(this.mid);
-    this.shot.fov = fov - I.fx.zoom;
-    const gy = Math.max(0, groundHeight(this.shot.pos.x, this.shot.pos.z)) + 2;
-    if (this.shot.pos.y < gy) this.shot.pos.y = gy;
+    if (st === 0) {
+      // Вплотную сбоку: двое в захвате, за ними изгиб Земли
+      const r = lerp(3.8, 3.0, k);
+      sh.pos.copy(m).addScaledVector(S, r).addScaledVector(D, -1.1).addScaledVector(Wv, 0.7);
+      sh.look.copy(m).addScaledVector(D, 0.5);
+      fov = 40;
+    } else if (st === 1) {
+      // Снизу, издалека: на камеру идёт огненный шар, за ним черта через всё небо
+      sh.pos.copy(m).addScaledVector(D, lerp(95, 55, k)).addScaledVector(S, 34).addScaledVector(Wv, 14);
+      sh.look.copy(m).addScaledVector(D, -6);
+      fov = 34;
+    } else if (st === 2) {
+      // Из-за плеча верхнего: под ним лицо нижнего в огне, далеко внизу облака и город
+      sh.pos.copy(m).addScaledVector(D, -3.2).addScaledVector(S, 3.6).addScaledVector(Wv, 1.0);
+      sh.look.copy(m).addScaledVector(D, 0.4);
+      fov = 58;
+    } else if (st === 3) {
+      // Снизу сбоку: нижний спиной к земле, под ним раскалённый нос волны, над ними хвост огня
+      sh.pos.copy(m).addScaledVector(D, 2.2).addScaledVector(S, -4.6).addScaledVector(Wv, 1.4);
+      sh.look.copy(m).addScaledVector(D, -0.2);
+      fov = 50;
+    } else if (st === 4) {
+      // Сбоку издалека: метеор с хвостом идёт к городу
+      sh.pos.copy(m).addScaledVector(S, lerp(70, 50, k)).addScaledVector(D, -14).addScaledVector(Wv, 12);
+      sh.look.copy(m).addScaledVector(D, 3);
+      fov = 34;
+    } else {
+      // Сверху из-за спины: город летит в кадр
+      sh.pos.copy(m).addScaledVector(D, -7).addScaledVector(S, 2.6);
+      sh.look.copy(m).addScaledVector(D, 14);
+      fov = 72;
+    }
+    sh.fov = fov - I.fx.zoom;
+    const gy = Math.max(0, groundHeight(sh.pos.x, sh.pos.z)) + 2;
+    if (sh.pos.y < gy) sh.pos.y = gy;
+    this.fallTrail.update(realDt, sh.pos, Math.tan(THREE.MathUtils.degToRad(sh.fov) * 0.5));
+  }
+
+  // Захват в падении снят: руки свободны
+  letGo() {
+    const P = this.inv.player, X = this.inv.xarg;
+    P.gripping = false;
+    P.sceneFire = false;
+    P.anim.choke = 0;
+    if (X) { X.anim.grip = 0; X.anim.choke = 0; }
   }
 
   fallImpact() {
     const I = this.inv, X = I.xarg, P = I.player, F = this.fall, p = F.to.clone();
     this.fall = null;
     this.fallDone = true;
-    this.plasma.mesh.visible = false;
+    this.plasma.hide();
+    this.letGo();
     I.fx.setLoop('entry', 0, 0.05);
     I.fx.meteor(p, 1);
     I.slowFor(0.14, 1.5);
@@ -898,6 +919,7 @@ export class Story {
   aftermath(realDt) {
     const I = this.inv, A = this.aft, P = I.player;
     A.t += realDt;
+    this.fallTrail.update(realDt, this.shot.pos, 0.4);
     this.shot.fov = Math.max(42, this.shot.fov - realDt * 6);
     if (!A.said && A.t > 1.4) {
       A.said = true;
@@ -931,7 +953,7 @@ export class Story {
     if (!this.meteorFix && d / speed < 0.3) this.meteorFix = _d.subVectors(I.heroC, X.c).normalize().clone();
     X.vel.copy(this.meteorFix || X.aim).multiplyScalar(speed);
     const y = X.pos.y, hot = smoothstep(1000, 5000, y) * 0.9;
-    this.plasma.update(_a.copy(X.c).addScaledVector(_b.copy(X.vel).normalize(), 2), _b, hot, dt);
+    this.plasma.update(dt, X.c, _b.copy(X.vel).normalize(), hot, 0.6);
     const gy = W.city.groundHeightAt(X.pos.x, X.pos.z, X.pos.y + 3);
     if (X.pos.y - gy > Math.max(5, speed * dt * 1.5) && d > 7) return;
     // Удар
@@ -940,7 +962,7 @@ export class Story {
     X.vel.set(0, 0, 0);
     X.pos.y = gy;
     X.boosting = false;
-    this.plasma.mesh.visible = false;
+    this.plasma.hide();
     I.fx.setLoop('entry', 0, 0.08);
     I.fx.meteor(p, 0.7);
     I.slowFor(0.2, 0.9);

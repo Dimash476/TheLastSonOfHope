@@ -17,12 +17,14 @@ import { clamp, lerp, smoothstep } from '../utils.js';
 //                      мимо Луны к Юпитеру, разворачивается и летит обратно огненным шаром сквозь атмосферу:
 //                      в городе яма, по кварталам расходится волна, земля дрожит, бегут трещины;
 //  4 + ЛКМ «Таран»   — разгон по городу сквозь дома, прыжок, разворот в воздухе и удар задом, в глубоком замедлении.
+//  5 + ЛКМ «Пинбол»  — удар отправляет цель сквозь верхние этажи высотки, герой обгоняет и бьёт с другой стороны
+//                      в следующую, и так от дома к дому; апперкот над крышами, последний — сверху в улицу.
 // Цель — та же, что у серии ЛКМ; посреди серии комбо можно начать в окне между ударами. Паузы между комбо нет.
 
 const COOLDOWN = 0;                                                  // с
-const DMG = { meteor: 110, flurry: 120, jupiter: 200, butt: 80 };   // по генералу; десантника любое комбо валит
-const KIND = [null, 'meteor', 'flurry', 'jupiter', 'butt'];
-const GAP = { meteor: 1.7, flurry: 2.2, jupiter: 9, butt: 0 };      // м: где герой останавливается после рывка
+const DMG = { meteor: 110, flurry: 120, jupiter: 200, butt: 80, pinball: 150 };   // по генералу; десантника любое комбо валит
+const KIND = [null, 'meteor', 'flurry', 'jupiter', 'butt', 'pinball'];
+const GAP = { meteor: 1.7, flurry: 2.2, jupiter: 9, butt: 0, pinball: 1.6 };   // м: где герой останавливается после рывка
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3();
@@ -82,6 +84,25 @@ const RUN_D = 220, RUN_T = 1.6, JUMP_T = 0.4, HOLD_T = 1.5;   // разгон (�
 const BUTT_GAP = 0.14;   // м между центрами в касании: зад героя упирается в цель
 const BUTT_UP = 0.42;    // м: зад героя на высоте груди цели, а не таза
 
+// ---- 5: Пинбол
+const ORANGE = [[1.7, 0.55, 0.14], [3.2, 1.7, 0.6]];   // след генерала
+const PIN_LEGS = 6;                        // сколько домов насквозь
+const PIN_NEAR = 120, PIN_FAR = 380;       // м: где искать следующую высотку
+const PIN_TALL = 70, PIN_LOW = 40;         // м: ниже дом не годится (нет высоких рядом — хотя бы такой)
+const PIN_FLOOR = 0.5;                     // доля высоты дома: ниже не бьём — полёт идёт над низкой застройкой
+const PIN_HIGH = 300;                      // м над землёй: выше — пинбола нет, обычный удар
+const PIN_GAP = 1.6;                       // м: герой за целью перед ударом
+const PIN_V = 330;                         // м/с полёта цели
+const PIN_STOP = 0.16;                     // с: хит-стоп на каждом ударе
+const PIN_SLOW = 0.28, PIN_SLOW_T = 0.4;   // вылет из стены: во сколько раз медленнее и сколько секунд
+const PIN_KINDS = ['hook', 'back', 'upper', 'hook', 'straight', 'back'];
+const PIN_COUNTER = 3;                     // перед этим ударом генерал успевает ударить сам — герой уходит под руку
+// Кадр каждого полёта: 'god' — высоко над кварталом, 'exit' — снаружи у стены, из которой он вылетит, 'hero' — из-за плеча героя
+const PIN_SHOTS = ['god', 'hero', 'god', 'exit', 'hero', 'god'];
+const PIN_HERO_CAM = [[10, 6], [7, 11], [5, 17], [10, 22], [3, 30]];   // м: камера «из-за героя» — назад и вверх, по очереди
+const PIN_UP = 130;                        // м: после последнего дома — апперкот над крышами
+const PIN_UP_T = 0.9;                      // с: столько он летит вверх
+
 // Воронка вокруг цели: полосы пыли и воздуха закручиваются, внизу уже, вверху шире.
 // Края плотнее середины (смотрим на стенку вскользь), на высоте круга героя стенку подсвечивает синий шлейф
 const FUNNEL_V = `varying vec2 vUv; varying float vF;
@@ -129,6 +150,8 @@ export class Combo {
     // Шлейф света за героем («Метеор», «Юпитер») и огненный след за генералом, падающим метеором
     this.streak = new Streak(inv.scene, { n: 360, life: 0.5 });
     this.fireTrail = new Streak(inv.scene, { color: FIRE[0], core: FIRE[1], n: 160, life: 0.9, width: 2.4, minW: 0.5 });
+    // След генерала, когда он сам летит от дома к дому («Пинбол»)
+    this.xTrail = new Streak(inv.scene, { color: ORANGE[0], core: ORANGE[1], n: 200, life: 0.9, width: 1.6, minW: 0.4 });
     this.plasma = null;
     this.plasmaK = 0;
     this.beacon = null;   // далёкий герой — синяя звезда (beaconTick)
@@ -153,6 +176,7 @@ export class Combo {
       const cam = this.inv.camera.position, lens = this.lens();
       if (this.streak.count) this.streak.update(realDt, cam, lens);
       if (this.fireTrail.count) this.fireTrail.update(realDt, cam, lens);
+      if (this.xTrail.count) this.xTrail.update(realDt, cam, lens);
       this.plasmaK = 0;
     }
     this.plasmaTick(realDt);
@@ -176,9 +200,17 @@ export class Combo {
     if (C.kin) {
       if (C.state !== 'window' || !C.kin.alive) return false;
       kin = C.kin;
-      C.end(true);
     } else kin = C.pickTarget();
     if (!kin || !kin.alive) return false;
+    // Пинбол — только в городе: низко и с высотками вокруг. Иначе это обычный удар
+    this.pinPlan = null;
+    if (kind === 'pinball') {
+      if (kin.c.y - I.world.city.groundHeightAt(kin.c.x, kin.c.z, -1e9) > PIN_HIGH) return false;
+      const legs = this.planPinball(kin.c);
+      if (legs.length < 2) return false;
+      this.pinPlan = legs;
+    }
+    if (C.kin) C.end(true);
     this.begin(kind, kin);
     return true;
   }
@@ -263,9 +295,11 @@ export class Combo {
     // «Шквал» своего шлейфа не ведёт: синий след просто идёт за героем
     if (c.kind === 'flurry') this.trail(this.heroC(_d), 3);
     this.placeShot();
-    const cam = I.camera.position, lens = this.lens();
-    this.streak.update(rdt, cam, lens);
-    this.fireTrail.update(rdt, cam, lens);
+    // Камера этого кадра, а не прошлого: на большой скорости она за кадр уходит далеко, и голова шлейфа раздувалась бы на пол-экрана
+    const cam = this.shot.pos, lens = this.lens(), fwd = _d.subVectors(this.shot.look, cam).normalize();
+    this.streak.update(rdt, cam, lens, fwd);
+    this.fireTrail.update(rdt, cam, lens, fwd);
+    this.xTrail.update(rdt, cam, lens, fwd);
   }
 
   lens() { return Math.tan(THREE.MathUtils.degToRad(this.inv.camera.fov / 2)); }
@@ -1782,6 +1816,446 @@ export class Combo {
     if (f > 1.5) this.finish(D.clone(), 520);
   }
 
+  // ---------------------------------------------------------------- 5 + ЛКМ: Пинбол
+  // Следующий дом: высотка в PIN_NEAR–PIN_FAR от точки; после первого — с поворотом на 45–127°, не по той же прямой и не назад
+  pickTower(from, prev, used, tall = PIN_TALL) {
+    const city = this.inv.world.city, tops = new Map();
+    for (const s of city.sphereQuery(from, PIN_FAR, this.towerQ || (this.towerQ = []))) {
+      if (!s.alive || s.type !== 'building' || used.has(s.b)) continue;
+      const t = tops.get(s.b), top = s.y0 + s.h, r = Math.max(s.w, s.d) / 2;
+      if (!t) tops.set(s.b, { b: s.b, x: s.x, z: s.z, r, top });
+      else { if (top > t.top) t.top = top; if (r > t.r) t.r = r; }
+    }
+    let best = null, bestS = -Infinity;
+    for (const t of tops.values()) {
+      const dx = t.x - from.x, dz = t.z - from.z, d = Math.hypot(dx, dz);
+      if (d < PIN_NEAR || d > PIN_FAR || t.r > 45) continue;
+      t.ground = city.groundHeightAt(t.x, t.z, -1e9);
+      if (t.top - t.ground < tall) continue;
+      const cos = prev ? (dx * prev.x + dz * prev.z) / (d * Math.max(1e-4, Math.hypot(prev.x, prev.z))) : 0;
+      if (prev && (cos > 0.7 || cos < -0.6)) continue;
+      const sc = Math.min(t.top - t.ground, 220) * 0.55 - Math.abs(d - 220) * 0.2 + (prev ? (1 - Math.abs(cos)) * 40 : 0) + Math.random() * 15;
+      if (sc > bestS) { bestS = sc; best = t; }
+    }
+    return best;
+  }
+
+  // Весь путь заранее: от точки удара сквозь дом, за домом — следующий удар. w — где он вылетит из стены
+  planPinball(from) {
+    const legs = [], used = new Set(), city = this.inv.world.city;
+    let a = from.clone(), prev = null;
+    for (let i = 0; i < PIN_LEGS; i++) {
+      const t = this.pickTower(a, prev, used) || this.pickTower(a, prev, used, PIN_LOW);
+      if (!t) break;
+      used.add(t.b);
+      // Сквозь верхние этажи: над крышами низких домов, их стены не закрывают кадр
+      const lo = t.ground + Math.max(24, (t.top - t.ground) * PIN_FLOOR), hi = Math.max(lo, t.top - 8);
+      const p = new THREE.Vector3(t.x, clamp(Math.max(a.y, lo + (hi - lo) * 0.35) + (Math.random() - 0.4) * 20, lo, hi), t.z);
+      const dir = p.clone().sub(a).normalize();
+      const e = p.clone().addScaledVector(dir, t.r + 18);
+      e.y = Math.max(e.y, city.groundHeightAt(e.x, e.z, -1e9) + 24);
+      // Где стена выхода: первая точка вне дома от его середины по ходу
+      let wd = t.r * 0.8;
+      for (let d = 0; d < t.r * 1.6; d += 2) if (!city.isInside(_a.copy(p).addScaledVector(dir, d))) { wd = Math.max(0, d - 1); break; }
+      legs.push({ a: a.clone(), p, e, dir, t, w: p.clone().addScaledVector(dir, wd), len: a.distanceTo(e) });
+      prev = dir;
+      a = e;
+    }
+    return legs;
+  }
+
+  pinball(u, rdt) {
+    const I = this.inv, P = I.player, W = I.world, c = this.c, kin = c.kin, sh = this.shot, ST = this.streak, XT = this.xTrail;
+    const once = (k) => (c.cue[k] ? false : (c.cue[k] = true));
+    if (once('start')) {
+      c.legs = this.pinPlan || this.planPinball(kin.c);
+      this.pinPlan = null;
+      if (!c.legs.length) { this.abort(); return; }
+      c.kc.copy(kin.c);
+      c.k0.copy(kin.c);
+      c.leg = -1;            // ещё не ударил
+      c.legT = 0;
+      c.stop = 0;
+      c.slowT = 0;
+      c.ph = 'aim';
+      c.hs = this.heroC(new THREE.Vector3());
+      ST.clear();
+      ST.setColor(...BLUE);
+      ST.width = 1.4;
+      ST.life = 1.0;
+      c.tp = null;
+      // За ним рыжая черта: путь сквозь дома читается, даже когда его самого закрыла стена
+      XT.clear();
+      XT.width = 1.3;
+      XT.life = 1.4;
+      c.xtp = null;
+      I.theme.duck(0.4);
+    }
+    const hc = this.heroC(_c), L = c.legs;
+    this.trail(hc, 4);
+    if (!c.xtp) c.xtp = c.kc.clone();
+    for (let i = 1; i <= 4; i++) XT.add(_e.lerpVectors(c.xtp, c.kc, i / 4), (1 - i / 4) * rdt);
+    c.xtp.copy(c.kc);
+    // Хит-стоп: всё висит, камера вплотную к удару
+    if (c.stop > 0) {
+      c.stop -= rdt;
+      I.timeScale = 0.05;
+      return;
+    }
+    // Вылет из стены — в замедлении
+    c.slowT -= rdt;
+    const slow = c.slowT > 0 ? PIN_SLOW : 1, dt = rdt * slow;
+    I.timeScale = slow;
+    // Где герой встаёт перед ударом i: за целью, по ту сторону от следующего полёта
+    const standAt = (i, out) => out.copy(L[i].a).addScaledVector(L[i].dir, -PIN_GAP).addScaledVector(UP, -0.1);
+    // ---- замах первого удара: герой заходит за цель
+    if (c.ph === 'aim') {
+      const k = smoothstep(0, 0.4, u);
+      hc.lerpVectors(c.hs, standAt(0, _a), k);
+      this.hero(hc);
+      if (once('coil0')) { P.blow = { side: 'R', f: 0, k: 1, pitch: 0, kind: PIN_KINDS[0] }; I.fx.play('preHit', { gain: 0.7, rate: 0.9 }); }
+      P.blow.f = k * 0.98;
+      aimBlow(P.poseQ, L[0].dir, P.blow, rdt, 14);
+      blowQuat(kin.poseQ, _a.copy(L[0].dir).negate(), 0);
+      this.syncKin();
+      _b.crossVectors(L[0].dir, UP).normalize();
+      sh.pos.copy(hc).addScaledVector(L[0].dir, -3.5).addScaledVector(_b, 1.4 * c.side).addScaledVector(UP, 0.8);
+      sh.look.copy(c.kc);
+      sh.fov = 48;
+      if (u >= 0.4) this.pinHit(0);
+      return;
+    }
+    // ---- полёт сквозь дом: цель кувыркается, герой облетает дом и ждёт её с той стороны
+    if (c.ph === 'fly') {
+      const g = L[c.leg], T = c.legDur;
+      c.legT += dt;
+      const k = Math.min(1, c.legT / T);
+      c.prev.copy(c.kc);
+      c.kc.lerpVectors(g.a, g.e, k);
+      // Внутри ли — до тарана: таран сносит ту секцию, где он сейчас
+      const inside = W.city.isInside(c.kc);
+      I.chain.ram(c.prev, c.kc, PIN_V);
+      if (inside && !c.wasIn) {
+        c.wasIn = true;
+        if (once('in' + c.leg)) {
+          I.fx.play('smash', { gain: 1.1 });
+          W.dust.burst(c.kc, 16, { size: [3, 9], speed: 30, life: [1, 2.6], dir: _a.copy(g.dir).negate() });
+        }
+      } else if (!inside && c.wasIn) {
+        c.wasIn = false;
+        // Замедление — один раз за полёт, на выходе из главного дома (между секциями он тоже выходит на миг)
+        if (k > 0.35 && once('burst' + c.leg)) this.pinBurst(g);
+      }
+      c.spin += dt * 7;
+      blowQuat(kin.poseQ, _a.copy(g.dir).negate(), -0.5 - c.spin);
+      this.syncKin();
+      c.smoke = (c.smoke || 0) - dt;
+      if (c.smoke <= 0) {
+        c.smoke = 0.04;
+        W.dust.burst(c.kc, 2, { size: [2, 5], speed: 2, life: [1.2, 2.4], color: 0x3a3430, rise: 2 });
+        W.sparks.burst(c.kc, 3, { size: [0.3, 0.9], speed: 8, life: [0.3, 0.8], color: 0xff8a50 });
+      }
+      // Герой — по дуге мимо дома (с той стороны, куда ему дальше), к точке следующего удара
+      const last = c.leg === L.length - 1;
+      if (!c.hTo) {
+        c.hFrom = hc.clone();
+        c.hTo = last
+          ? g.e.clone().addScaledVector(g.dir, 2.2).addScaledVector(UP, -0.8)
+          : standAt(c.leg + 1, new THREE.Vector3());
+        const side = _b.crossVectors(g.dir, UP).normalize();
+        const sgn = Math.sign(_d.subVectors(c.hTo, g.p).dot(side)) || c.side;
+        c.hQ = g.p.clone().addScaledVector(side, sgn * (g.t.r + 40)).addScaledVector(UP, 12);
+      }
+      const hk = Math.min(1, c.legT / (T * 0.8)), he = hk * hk * (3 - 2 * hk), m = 1 - he;
+      hc.set(0, 0, 0).addScaledVector(c.hFrom, m * m).addScaledVector(c.hQ, 2 * m * he).addScaledVector(c.hTo, he * he);
+      this.hero(hc);
+      this.ghost(rdt, 0.05);
+      const nd = last ? UP : L[c.leg + 1].dir;
+      if (hk < 1) {
+        // Летит: лицом по ходу
+        _a.set(0, 0, 0).addScaledVector(c.hFrom, -2 * m).addScaledVector(c.hQ, 2 * (m - he)).addScaledVector(c.hTo, 2 * he);
+        if (_a.lengthSq() > 1e-6) { blowQuat(_q, _a.normalize(), 0.8); P.poseQ.slerp(_q, 1 - Math.exp(-14 * rdt)); }
+      } else {
+        // Ждёт и замахивается: цель вылетает из стены прямо на него
+        if (once('coil' + c.leg)) {
+          const kind = last ? 'upper' : PIN_KINDS[(c.leg + 1) % PIN_KINDS.length];
+          P.blow = { side: (c.leg + 1) % 2 ? 'L' : 'R', f: 0, k: 1, pitch: 0, kind };
+          I.fx.play('preHit', { gain: 0.5, rate: 1 });
+        }
+        P.blow.f = Math.min(0.98, (c.legT - T * 0.8) / (T * 0.2));
+        aimBlow(P.poseQ, nd, P.blow, rdt, 14);
+      }
+      this.pinShot(g, hc, rdt);
+      if (k >= 1) {
+        if (last) this.pinUp();
+        else if (c.leg + 1 === PIN_COUNTER && !c.countered) this.pinCounter();
+        else this.pinHit(c.leg + 1);
+      }
+      return;
+    }
+    // ---- он успел собраться и бьёт навстречу: герой ныряет под руку — и снизу в челюсть
+    if (c.ph === 'counter') {
+      c.cT += rdt;
+      const t = c.cT, g = L[c.leg + 1];
+      I.timeScale = 0.35;
+      _a.subVectors(hc, c.kc).setY(0);
+      if (_a.lengthSq() < 1e-4) _a.copy(g.dir).negate();
+      const toH = _a.normalize();
+      if (kin.blow) {
+        kin.blow.f = Math.min(3, t / 0.5 * 3);
+        aimBlow(kin.poseQ, toH, kin.blow, rdt, 16);
+        if (kin.blow.f >= 3) kin.blow = null;
+      }
+      if (t > 0.2 && once('cmiss')) I.fx.play('swing', { gain: 1.1, rate: 0.75 });
+      this.syncKin();
+      const dk = smoothstep(0.08, 0.26, t) * (1 - smoothstep(0.42, 0.56, t));
+      hc.copy(c.cH).addScaledVector(UP, -0.75 * dk).addScaledVector(c.cS, 0.55 * dk);
+      this.hero(hc);
+      P.blow.f = 0.98 * smoothstep(0.3, 0.56, t);
+      aimBlow(P.poseQ, _b.copy(toH).negate(), P.blow, rdt, 14);
+      // Сбоку вплотную: его кулак проходит над головой героя
+      _a.lerpVectors(c.kc, hc, 0.5);
+      sh.pos.copy(_a).addScaledVector(c.cS, -4.4).addScaledVector(UP, 0.5);
+      sh.look.copy(_a).addScaledVector(UP, -0.1);
+      sh.fov = 38;
+      if (t >= 0.6) {
+        c.countered = true;
+        kin.blow = null;
+        this.pinHit(c.leg + 1, true);
+      }
+      return;
+    }
+    // ---- апперкот после последнего дома: он уходит над крышами, герой обгоняет и ждёт наверху
+    if (c.ph === 'up') {
+      c.upT += dt;
+      const k = Math.min(1, c.upT / PIN_UP_T), e = 1 - Math.pow(1 - k, 2.4);
+      c.prev.copy(c.kc);
+      c.kc.lerpVectors(c.up0, c.top, e);
+      I.chain.ram(c.prev, c.kc, PIN_V);
+      c.spin += dt * 6 * (1 - 0.7 * k);
+      blowQuat(kin.poseQ, _a.copy(c.fl).negate(), -0.5 - c.spin);
+      this.syncKin();
+      // Герой по дуге мимо него — и над ним, молот над головой
+      const hk = Math.min(1, c.upT / (PIN_UP_T * 0.75)), he = hk * hk * (3 - 2 * hk), m = 1 - he;
+      hc.set(0, 0, 0).addScaledVector(c.hFrom, m * m).addScaledVector(c.hQ, 2 * m * he).addScaledVector(c.hTo, he * he);
+      this.hero(hc);
+      this.ghost(rdt, 0.05);
+      if (hk < 1) {
+        _a.set(0, 0, 0).addScaledVector(c.hFrom, -2 * m).addScaledVector(c.hQ, 2 * (m - he)).addScaledVector(c.hTo, 2 * he);
+        if (_a.lengthSq() > 1e-6) { blowQuat(_q, _a.normalize(), 0.8); P.poseQ.slerp(_q, 1 - Math.exp(-14 * rdt)); }
+      } else {
+        if (once('hammer')) {
+          P.blow = { side: 'R', f: 0, k: 1, pitch: 0, kind: 'hammer' };
+          I.fx.play('preHit', { gain: 0.8, rate: 0.8 });
+        }
+        P.blow.f = Math.min(0.98, (c.upT - PIN_UP_T * 0.75) / (PIN_UP_T * 0.25));
+        aimBlow(P.poseQ, DOWN, P.blow, rdt, 14);
+      }
+      if (k < 0.6) {
+        // Снизу, от крыш: он взлетает в небо, за ним рыжая черта
+        sh.pos.copy(c.upCam);
+        sh.look.lerp(c.kc, 1 - Math.exp(-10 * rdt));
+        sh.fov = 50;
+      } else {
+        // Наверху, в замедлении: под ними весь квартал, герой над ним
+        I.timeScale = 0.4;
+        if (once('apex')) { sh.look.copy(c.top); I.fx.play('flyby', { gain: 0.9, rate: 0.7 }); }
+        sh.pos.copy(c.top).addScaledVector(c.fs, 9).addScaledVector(UP, 1.5).addScaledVector(c.fl, -5);
+        sh.look.lerp(_a.lerpVectors(c.kc, hc, 0.45), 1 - Math.exp(-10 * rdt));
+        sh.fov = 44;
+      }
+      if (k >= 1 && hk >= 1 && P.blow?.f >= 0.98) this.pinFinal();
+      return;
+    }
+    // ---- последний: сверху вниз, в асфальт
+    if (c.ph === 'fall') {
+      c.prev.copy(c.kc);
+      c.kc.addScaledVector(c.vel, rdt);
+      I.chain.ram(c.prev, c.kc, PIN_V);
+      c.spin += rdt * 4;
+      blowQuat(kin.poseQ, _a.copy(c.fl).negate(), -0.8 - c.spin * 0.3);
+      if (c.kc.y <= c.g.y + 1.3 || c.kc.distanceTo(c.g) < 3) {
+        c.kc.copy(c.g).addScaledVector(UP, 1.3);
+        c.ph = 'down';
+        c.downT = u;
+        this.meteorImpact(c.g);
+      }
+      this.syncKin();
+      // Герой камнем вниз за ним
+      hc.lerp(_a.copy(c.kc).addScaledVector(UP, 14), 1 - Math.exp(-3 * rdt));
+      this.hero(hc);
+      if (P.blow) { P.blow.f = Math.min(3, P.blow.f + rdt * 0.8); if (P.blow.f >= 3) P.blow = null; }
+      sh.pos.copy(c.fallCam);
+      sh.look.lerp(c.kc, 1 - Math.exp(-10 * rdt));
+      sh.fov = 50;
+      return;
+    }
+    // ---- лежит в воронке
+    const v = u - c.downT;
+    this.lieDown(v, rdt, 6, 12);
+    if (v > 2.3) this.finish(null, 0);
+  }
+
+  // Удар i: цель уходит по своей прямой к дому i. big — после встречного удара, сильнее
+  pinHit(i, big = false) {
+    const I = this.inv, W = I.world, c = this.c, kin = c.kin, g = c.legs[i];
+    c.leg = i;
+    c.legT = 0;
+    c.legDur = clamp(g.len / PIN_V, 0.55, 1.1);
+    c.ph = 'fly';
+    c.hTo = null;
+    c.wasIn = false;
+    c.stop = PIN_STOP * (big ? 1.8 : 1);
+    c.kc.copy(g.a);
+    this.syncKin();
+    if (this.inv.player.blow) this.inv.player.blow.f = 1.95;
+    const pt = _a.copy(g.a).addScaledVector(g.dir, -0.4).clone();
+    I.fx.chainHit(pt, g.dir.clone(), big ? 5 : i + 1, false, kin);
+    W.effects.flash(pt, big ? 60 : 30);
+    I.fx.airRing(pt, g.dir, (big ? 18 : 10) + 2 * i, 0.4, 0.4);
+    if (big) I.fx.play('bigBoom', { gain: 0.9, rate: 0.9 });
+    reelHit(kin.reel, big ? 1.6 : 1.2, i % 3);
+    kin.knock = 1;
+    I.fx.crashZoom(big ? 12 : 5 + i, big ? 0.3 : 0.15);
+    // Ракурс этого полёта — всегда снаружи, откуда видно и дом, и героя
+    const side = _b.crossVectors(g.dir, UP).normalize().multiplyScalar(c.side);
+    const mid = _d.lerpVectors(g.a, g.e, 0.5);
+    c.shotKind = PIN_SHOTS[i % PIN_SHOTS.length];
+    c.camSide = side.clone();
+    if (c.shotKind === 'exit') {
+      // У стены, из которой он вылетит: стена лопается, он летит на нас — а там уже ждёт герой
+      c.camFix = this.openCam(g.w, this.camRing(g.e, g.dir, [[40, 30, 10], [55, 22, 16], [30, 44, 14], [70, 12, 22], [45, 55, 28], [24, 34, 8], [80, 30, 38], [26, 60, 42]]), 6, false, g.e);
+      // Вокруг выхода всё застроено — из-за плеча героя: он всегда на открытом месте
+      if (!c.camFix) c.shotKind = 'hero';
+    } else if (c.shotKind === 'god') {
+      // Высоко над кварталом: видно, как рыжая черта прошивает дом
+      c.camFix = new THREE.Vector3(mid.x, Math.max(g.t.top, mid.y) + 110, mid.z).addScaledVector(side, -45).addScaledVector(g.dir, -55);
+    }
+    // Пока висит хит-стоп — кадр вплотную к удару
+    const sh = this.shot;
+    sh.pos.copy(pt).addScaledVector(side, 3.5).addScaledVector(UP, 0.6).addScaledVector(g.dir, -1.5);
+    sh.look.copy(pt);
+    sh.fov = 36;
+  }
+
+  // Вылет из стены: всё в замедлении — стекло, бетон, пыль, а с той стороны его уже ждёт герой
+  pinBurst(g) {
+    const I = this.inv, W = I.world, c = this.c, p = c.kc.clone();
+    c.slowT = PIN_SLOW_T;
+    W.dust.burst(p, 30, { size: [4, 14], speed: 50, life: [1.6, 3.8], dir: g.dir.clone() });
+    W.sparks.burst(p, 50, { size: [0.2, 0.8], speed: 70, life: [0.6, 1.6], color: 0xd8ecff, dir: g.dir.clone() });
+    for (const s of W.city.sphereQuery(p, 30, this.winQ || (this.winQ = []))) W.city.shatterWindows?.(s, p, g.dir);
+    W.effects.flash(p, 20);
+    I.fx.launchFrags(p, 2);
+    I.fx.play('smash', { gain: 1.4, rate: 0.85 });
+    W.audio?.crumble?.(0.9, 'concrete', p);
+  }
+
+  // Встречный удар: он поймал себя в воздухе у героя и бьёт с разворота
+  pinCounter() {
+    const I = this.inv, c = this.c, kin = c.kin, g = c.legs[c.leg + 1];
+    c.ph = 'counter';
+    c.cT = 0;
+    c.cH = this.heroC(new THREE.Vector3());
+    c.cS = new THREE.Vector3().crossVectors(g.dir, UP).normalize().multiplyScalar(c.side);
+    kin.blow = { side: 'R', f: 0, k: 1, pitch: 0, kind: 'hook' };
+    kin.knock = 0;
+    reelHit(kin.reel, 0.3, 2);
+    I.fx.play('brake', { gain: 0.7, rate: 1.2 });
+    I.player.blow = { side: 'L', f: 0, k: 1, pitch: 0, kind: 'upper' };
+  }
+
+  // После последнего дома: апперкот, он уходит над крышами. Под вершиной — улица, не дом: туда он и упадёт
+  pinUp() {
+    const I = this.inv, W = I.world, P = I.player, c = this.c, kin = c.kin, city = W.city, g = c.legs[c.legs.length - 1];
+    let free = null;
+    for (const r of [0, 25, 50, 75]) {
+      for (let j = 0; j < (r ? 8 : 1) && !free; j++) {
+        const a = (j / 8) * Math.PI * 2, x = c.kc.x + Math.cos(a) * r, z = c.kc.z + Math.sin(a) * r, gy = city.groundHeightAt(x, z, -1e9);
+        if ([4, 15, 35, 70, 120].every((h) => !city.isInside(_a.set(x, gy + h, z)))) free = new THREE.Vector3(x, gy, z);
+      }
+      if (free) break;
+    }
+    c.g = free || new THREE.Vector3(c.kc.x, city.groundHeightAt(c.kc.x, c.kc.z, -1e9), c.kc.z);
+    c.top = new THREE.Vector3(c.g.x, Math.max(c.kc.y, c.g.y + 40) + PIN_UP, c.g.z);
+    c.up0 = c.kc.clone();
+    c.upT = 0;
+    c.ph = 'up';
+    c.stop = PIN_STOP;
+    c.fl = _a.copy(g.dir).setY(0).normalize().clone();
+    c.fs = new THREE.Vector3().crossVectors(c.fl, UP).normalize().multiplyScalar(c.side);
+    if (P.blow) P.blow.f = 1.95;
+    const pt = c.kc.clone().addScaledVector(DOWN, 0.4);
+    I.fx.chainHit(pt, UP.clone(), 5, false, kin);
+    W.effects.flash(pt, 40);
+    I.fx.airRing(pt, UP, 18, 0.45, 0.45);
+    reelHit(kin.reel, 1.4, 1);
+    kin.knock = 1;
+    I.fx.crashZoom(9, 0.2);
+    // Герой — дугой мимо него, наверх
+    c.hFrom = this.heroC(new THREE.Vector3());
+    c.hTo = c.top.clone().addScaledVector(UP, 2.6);
+    c.hQ = _a.lerpVectors(c.up0, c.top, 0.5).addScaledVector(c.fs, 24).clone();
+    c.upCam = this.clearView(c.up0.clone().addScaledVector(c.fs, -38).addScaledVector(c.fl, -18).addScaledVector(UP, -8), c.up0, 6);
+    const sh = this.shot;
+    sh.pos.copy(pt).addScaledVector(c.fs, 4).addScaledVector(UP, -1.5);
+    sh.look.copy(pt);
+    sh.fov = 38;
+  }
+
+  // Ракурсы полёта: высоко над кварталом, снаружи у стены выхода, из-за плеча героя
+  pinShot(g, hc, rdt) {
+    const c = this.c, sh = this.shot, inside = this.inv.world.city.isInside(c.kc);
+    if (c.shotKind === 'hero') {
+      _a.subVectors(c.hTo, hc);
+      if (_a.lengthSq() < 1) _a.copy(g.dir);
+      // За ним и выше; упёрлась в дом — выше и ближе, пока между камерой и героем не станет пусто
+      _a.normalize();
+      const city = this.inv.world.city;
+      for (const [b, h] of PIN_HERO_CAM) {
+        sh.pos.copy(hc).addScaledVector(_a, -b).addScaledVector(UP, h);
+        let ok = !city.isInside(sh.pos);
+        for (let i = 1; i < 8 && ok; i++) ok = !city.isInside(_e.lerpVectors(hc, sh.pos, i / 8));
+        if (ok) break;
+      }
+      // Пока он внутри дома — смотрим между героем и стеной, откуда он вылетит: в кадре и стена, и герой
+      sh.look.lerp(inside ? _b.lerpVectors(g.w, hc, 0.45) : c.kc, 1 - Math.exp(-10 * rdt));
+      sh.fov = 58;
+      return;
+    }
+    sh.pos.copy(c.camFix);
+    // У стены выхода: пока он не вылетел (летит к дому или внутри) — смотрим между проломом и героем, который его там ждёт.
+    // Вылетел — сразу за ним, без отставания: на 330 м/с плавный взгляд терял его за край кадра
+    const god = c.shotKind === 'god', out = _e.subVectors(c.kc, g.w).dot(g.dir) > 0;
+    if (god) sh.look.lerp(inside ? g.w : _a.lerpVectors(c.kc, hc, 0.35), 1 - Math.exp(-9 * rdt));
+    else sh.look.lerp(inside || !out ? _b.lerpVectors(g.w, hc, 0.5) : _a.lerpVectors(c.kc, hc, 0.3), 1 - Math.exp(-18 * rdt));
+    sh.fov = c.shotKind === 'god' ? 52 : 48;
+  }
+
+  // Последний удар: молотом сверху, цель уходит в асфальт
+  pinFinal() {
+    const I = this.inv, W = I.world, c = this.c, kin = c.kin;
+    c.vel.subVectors(c.g, c.kc).normalize().multiplyScalar(PIN_V * 0.7);
+    c.ph = 'fall';
+    c.stop = PIN_STOP * 2.5;
+    const P = I.player;
+    if (P.blow) P.blow.f = 1.95;
+    const pt = c.kc.clone().addScaledVector(UP, 0.5);
+    I.fx.chainHit(pt, c.vel.clone().normalize(), 6, true, kin);
+    W.effects.flash(pt, 60);
+    I.fx.airRing(pt, DOWN, 22, 0.5, 0.5);
+    reelHit(kin.reel, 1.6, 1);
+    this.damage(DMG.pinball, pt, DOWN);
+    if (!this.c) return;
+    I.fx.crashZoom(10, 0.3);
+    c.fallCam = this.clearView(c.g.clone().addScaledVector(c.fs, 45).addScaledVector(c.fl, -20).addScaledVector(UP, 8), c.g, 30);
+    // Стоп-кадр снизу: герой над ним, кулаки над головой
+    const sh = this.shot;
+    sh.pos.copy(pt).addScaledVector(c.fs, 6).addScaledVector(UP, -2.5);
+    sh.look.lerpVectors(pt, this.heroC(_d), 0.4);
+    sh.fov = 44;
+  }
+
   // Цель уносит по прямой сквозь дома, она кувыркается назад, за ней дым и брызги. g — тяжесть
   flyAway(v, rdt, speed, hold, g = 14) {
     const I = this.inv, W = I.world, c = this.c, kin = c.kin;
@@ -1996,7 +2470,7 @@ export class Combo {
   // Центр тела героя и цели: позицию храним по ногам, сцены считают по центру
   heroC(out) { return out.copy(this.inv.player.pos).add(UP); }
   hero(center) { this.inv.player.pos.copy(center).sub(UP); }
-  syncKin() { const c = this.c; c.kin.pos.copy(c.kc).sub(UP); c.kin.c.copy(c.kc); }
+  syncKin(at) { const c = this.c, p = at || c.kc; c.kin.pos.copy(p).sub(UP); c.kin.c.copy(p); }
 
   ghost(rdt, every) {
     this.c.ghost -= rdt;
@@ -2022,6 +2496,37 @@ export class Combo {
       pos.y += 40;
     }
     return pos;
+  }
+
+  // Первая из точек cands, откуда до look ничего не заслоняет (skip метров у look не проверяем).
+  // Ни одной — первая, поднятая над домами (lift = false — тогда null)
+  // also — вторая точка, которую тоже должно быть видно
+  openCam(look, cands, skip = 0, lift = true, also = null) {
+    const city = this.inv.world.city;
+    const seen = (p, at, sk) => {
+      const dist = p.distanceTo(at);
+      for (let i = 1; i < 24; i++) {
+        if ((i / 24) * dist < sk) continue;
+        _e.lerpVectors(at, p, i / 24);
+        if (_e.y < 700 && city.isInside(_e)) return false;
+      }
+      return true;
+    };
+    for (const p of cands) {
+      if (p.y < 700 && city.isInside(p)) continue;
+      if (seen(p, look, skip) && (!also || seen(p, also, 0))) return p;
+    }
+    return lift ? this.clearView(cands[0], look, skip) : null;
+  }
+
+  // Точки вокруг at для openCam: вперёд по dir на a, вбок на b (обе стороны), вверх на h
+  camRing(at, dir, list) {
+    const s = new THREE.Vector3().crossVectors(dir, UP).normalize().multiplyScalar(this.c.side), out = [];
+    for (const [a, b, h] of list) {
+      out.push(at.clone().addScaledVector(dir, a).addScaledVector(s, b).addScaledVector(UP, h));
+      if (b) out.push(at.clone().addScaledVector(dir, a).addScaledVector(s, -b).addScaledVector(UP, h));
+    }
+    return out;
   }
 
   // Камера не уходит под землю и в стену: подтягиваем её к тому, на что она смотрит
@@ -2091,6 +2596,7 @@ export class Combo {
     kin.reel.ext = false;
     kin.comboLock = false;
     if (kin.kind === 'general') kin.model.setRage(kin.rage || 0);
+    kin.blow = null;
     I.timeScale = 1;
     this.shot.roll = 0;
     this.plasmaK = 0;

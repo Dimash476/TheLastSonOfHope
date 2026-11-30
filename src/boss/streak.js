@@ -74,8 +74,10 @@ export class Streak {
     this.count = Math.min(this.n, this.count + 1);
   }
 
-  // cam — позиция камеры (мир), lens — тангенс половины угла камеры: толщина на экране почти постоянна
-  update(dt, cam, lens) {
+  // cam — позиция камеры (мир), lens — тангенс половины угла камеры: толщина на экране почти постоянна.
+  // fwd — куда смотрит камера (необязательно): точки за её спиной гаснут, иначе шлейф, ушедший назад мимо камеры,
+  // растягивается через весь кадр серым листом
+  update(dt, cam, lens, fwd = null) {
     const n = this.n;
     for (let i = 0; i < n; i++) this.ages[i] += dt;
     if (!this.count) { this.mesh.visible = false; return; }
@@ -89,6 +91,7 @@ export class Streak {
       _a.subVectors(i > 0 ? this.pts[kn] : a, b);
       _b.subVectors(_c, a);
       const far = _b.length();
+      const front = fwd ? Math.min(1, Math.max(0, (-_b.dot(fwd) - 2) / 10)) : 1;
       _a.cross(_b);
       if (_a.lengthSq() < 1e-8) _a.set(0, 0.001, 0); else _a.normalize();
       const fade = Math.max(0, 1 - this.ages[k] / this.life);
@@ -100,7 +103,7 @@ export class Streak {
       this.pos[o + 3] = a.x - _a.x * w; this.pos[o + 4] = a.y - _a.y * w; this.pos[o + 5] = a.z - _a.z * w;
       // У самой камеры шлейф гаснет: в погоне сзади он идёт сквозь камеру и закрыл бы кадр белым листом
       const near = Math.min(1, Math.max(0, (far - 6) / 30));
-      const al = i === this.count - 1 ? 0 : Math.pow(fade, 1.4) * near * near;
+      const al = i === this.count - 1 ? 0 : Math.pow(fade, 1.4) * near * near * front;
       this.alpha[i * 2] = this.alpha[i * 2 + 1] = al;
       if (al > 0.004) { any = true; last = i; }
     }

@@ -327,7 +327,8 @@ export class XarronLife {
   // Голова персонажа в мире: у модели во плоти — по кости, иначе — по фигуре толпы
   headOf(c, out) { return this.personas.head(c, out) || this.folk.headOf(c.person, out); }
 
-  // Гул столицы: далёкий шум коридоров и мягкий низкий тон, тише с высотой и за городом
+  // Фон столицы: далёкий шум улиц — тихий, без низких тонов (ровный гул мешал), с медленным дыханием;
+  // тише с высотой и за городом
   ambience() {
     const A = this.world.audio;
     if (!A?.ctx) return;
@@ -342,18 +343,18 @@ export class XarronLife {
       const ctx = A.ctx, out = ctx.createGain();
       out.gain.value = 0;
       const n = ctx.createBufferSource(); n.buffer = A.noise; n.loop = true;
-      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 340; bp.Q.value = 0.5;
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 450;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1150; bp.Q.value = 0.45;
       const ng = ctx.createGain(); ng.gain.value = 0.5;
-      n.connect(bp).connect(ng).connect(out);
-      for (const [f, v] of [[55, 0.35], [82.4, 0.22], [110.3, 0.12]]) {
-        const o = ctx.createOscillator(); o.frequency.value = f;
-        const g = ctx.createGain(); g.gain.value = v;
-        o.connect(g).connect(out); o.start();
-      }
+      n.connect(hp).connect(bp).connect(ng).connect(out);
+      // Шум то нарастает, то стихает: не ровная нота, а дыхание города
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 0.11;
+      const lg = ctx.createGain(); lg.gain.value = 0.22;
+      lfo.connect(lg).connect(ng.gain); lfo.start();
       n.start();
       out.connect(A.master);
       this.hum = out;
     }
-    this.hum.gain.setTargetAtTime(k * 0.09, A.ctx.currentTime, 0.6);
+    this.hum.gain.setTargetAtTime(k * 0.045, A.ctx.currentTime, 0.6);
   }
 }
