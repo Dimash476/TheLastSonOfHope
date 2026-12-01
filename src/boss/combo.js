@@ -1679,9 +1679,11 @@ export class Combo {
       c.st = 0;
       // Старт на земле в двухстах метрах: герой уже там, на низком старте
       const gk = W.city.groundHeightAt(c.kc.x, c.kc.z, c.kc.y);
-      c.s0 = c.kc.clone().addScaledVector(D, -RUN_D);
-      c.s0.y = W.city.groundHeightAt(c.s0.x, c.s0.z, gk + 40) + 1;
       c.jd = Math.max(18, (c.kc.y - gk) * 0.9 + 14);   // откуда прыжок
+      // Генерал высоко: прыжок дальше разбега, и герой бежал бы назад спиной. Тогда старт отодвигается
+      c.rd =Math.max(RUN_D, c.jd + RUN_D * 0.8);
+      c.s0 = c.kc.clone().addScaledVector(D, -c.rd);
+      c.s0.y = W.city.groundHeightAt(c.s0.x, c.s0.z, gk + 40) + 1;
       c.cp = c.kc.clone().addScaledVector(D, -BUTT_GAP).addScaledVector(UP, BUTT_UP);  // где он в касании: зад вплотную к груди цели
       c.prevH = c.s0.clone();
       this.hero(c.s0);
@@ -1701,11 +1703,11 @@ export class Combo {
     const st = c.st, hc = this.heroC(_c);
     // ---- разгон по городу сквозь дома
     if (st < RUN_T) {
-      const k = st / RUN_T, dist = (RUN_D - c.jd) * Math.pow(k, 1.6);
+      const k = st / RUN_T, dist = (c.rd - c.jd) * Math.pow(k, 1.6);
       hc.copy(c.s0).addScaledVector(D, dist);
       hc.y = W.city.groundHeightAt(hc.x, hc.z, hc.y + 1) + 1;
       this.hero(hc);
-      const sp = (RUN_D - c.jd) * 1.6 * Math.pow(k, 0.6) / RUN_T;
+      const sp = (c.rd - c.jd) * 1.6 * Math.pow(k, 0.6) / RUN_T;
       P.grounded = true;
       P.vel.copy(D).multiplyScalar(sp);
       if (sp > 40) I.chain.ram(c.prevH, hc, sp);

@@ -14,7 +14,13 @@ const FLARE = 4.4;        // во сколько раз низ шире верх
 const LATERAL_K = 6;      // 1/с²
 const LATERAL_W = 0.72;   // доля полной ширины подола, к которой тянется ткань (остальное — складки)
 
+const FWD_MAX = 4;        // м/с²: больше этого поток и инерция не тянут ткань вперёд, на грудь (поток при отбросе спиной — до 75)
+
 const _tmp = new THREE.Vector3();
+const _ext = new THREE.Vector3();
+const _back = new THREE.Vector3(0, 0, -1);
+const _bk = new THREE.Vector3();
+const _ho = new THREE.Vector3();
 
 export class Cape {
   // opts: { color, sheenColor } — цвет ткани (по умолчанию винный плащ героя);
@@ -134,8 +140,9 @@ export class Cape {
     }
   }
 
-  // anchorL/R — точки крепления на плечах (локально); gravity, wind — ускорения в локальных координатах
-  update(dt, anchorL, anchorR, gravity, wind) {
+  // anchorL/R — точки крепления на плечах (локально); gravity, wind — ускорения в локальных координатах;
+  // back — куда смотрит спина (локально, по груди); hipBack, hipO — то же у таза и точка на его спине
+  update(dt, anchorL, anchorR, gravity, wind, back = _back, hipBack = back, hipO = null) {
     this.anchorL.copy(anchorL);
     this.anchorR.copy(anchorR);
     if (!this.initialized) this.reset();
@@ -143,6 +150,14 @@ export class Cape {
     const steps = 2, h = Math.min(dt, 1 / 30) / steps;
     const P = this.pos, Q = this.prev;
     const windLen = wind.length();
+    // Поток и инерция торможения почти не тянут ткань вперёд, на грудь: иначе, когда героя отбросило спиной,
+    // плащ ложится ему на грудь. Тяжесть не трогаем: в полёте лицом к земле она прижимает плащ к спине и держит его парусом
+    const ext = _ext.copy(wind);
+    for (const b of [back, hipBack]) {
+      const f = -ext.dot(b);
+      if (f > FWD_MAX) ext.addScaledVector(b, f - FWD_MAX);
+    }
+    ext.add(gravity);
     // Направления «поперёк» потока — вдоль них ткань волнуется
     const wDir = windLen > 0.1 ? wind.clone().divideScalar(windLen) : new THREE.Vector3(0, 0, -1);
     const side = new THREE.Vector3(1, 0, 0).addScaledVector(wDir, -wDir.x).normalize();
@@ -150,8 +165,10 @@ export class Cape {
     const flutterK = Math.min(1, windLen / 35);
     const midX = (anchorL.x + anchorR.x) / 2;
     // Плащ всегда за спиной: если ткань оказалась впереди плоскости плеч (резкий разворот),
-    // её мягко уводит назад — она огибает бока, а не застревает на груди
-    const backZ = (anchorL.z + anchorR.z) / 2 - 0.02;
+    // её уводит назад — она огибает бока, а не застревает на груди. Плоскость повёрнута по телу:
+    // у плеч — по груди, ниже поясницы — по тазу; когда корпус наклонён или изогнут, «за спиной» — за его спиной
+    const my = (anchorL.y + anchorR.y) / 2, mz = (anchorL.z + anchorR.z) / 2;
+    const ho = hipO || _ho.set(midX, my, mz);
     // ...и не задирается выше плеч, пока нет сильного потока
     const topY = (anchorL.y + anchorR.y) / 2 + 0.06, upK = 1 - flutterK;
     const latK = LATERAL_K * (1 - 0.75 * flutterK);
@@ -163,24 +180,33 @@ export class Cape {
       const t = this.t;
       // Лёгкий ветерок, когда стоим: медленно меняет силу и направление
       const breeze = (1 - flutterK) * (1.6 + 1.2 * Math.sin(t * 0.7) + 0.6 * Math.sin(t * 1.9));
-      for (let y = 1; y < H; y++) for (let x = 0; x < W; x++) {
-        const k = y * W + x, i = k * 3;
-        const v = y / (H - 1), u = x / (W - 1) - 0.5;
-        // Волны бегут от плеч к низу; к нижнему краю амплитуда растёт
-        const freq = 6 + windLen * 0.015;
-        const wave = Math.sin(t * freq - v * 9 + u * 2.5) + 0.55 * Math.sin(t * freq * 1.7 - v * 15 - u * 4.0);
-        const amp = (flutterK * (4 + Math.min(windLen, 200) * 0.06) + breeze * 0.6) * (0.25 + v);
-        const lat = (midX + this.restLat[k] * LATERAL_W - P[i]) * latK * (0.3 + 0.7 * v);
-        const fx = gravity.x + wind.x + side.x * wave * amp * 0.5 + lift.x * wave * amp + lat;
-        const over = P[i + 1] - topY;
-        const fy = gravity.y + wind.y + side.y * wave * amp * 0.5 + lift.y * wave * amp - (over > 0 ? (over * 60 + 8) * upK : 0);
-        const ahead = P[i + 2] - backZ;
-        const fz = gravity.z + wind.z + side.z * wave * amp * 0.5 + lift.z * wave * amp - breeze * 1.2 - (ahead > 0 ? ahead * 80 + 6 : 0);
-        let vx = (P[i] - Q[i]) * damp, vy = (P[i + 1] - Q[i + 1]) * damp, vz = (P[i + 2] - Q[i + 2]) * damp;
-        Q[i] = P[i]; Q[i + 1] = P[i + 1]; Q[i + 2] = P[i + 2];
-        P[i] += vx + fx * h * h;
-        P[i + 1] += vy + fy * h * h;
-        P[i + 2] += vz + fz * h * h;
+      for (let y = 1; y < H; y++) {
+        const v = y / (H - 1), hw = THREE.MathUtils.smoothstep(v, 0.1, 0.35);
+        const bx = back.x + (hipBack.x - back.x) * hw, by = back.y + (hipBack.y - back.y) * hw, bz = back.z + (hipBack.z - back.z) * hw;
+        const bl = Math.hypot(bx, by, bz) || 1;
+        _bk.set(bx / bl, by / bl, bz / bl);
+        const ox = midX + (ho.x - midX) * hw, oy = my + (ho.y - my) * hw, oz = mz + (ho.z - mz) * hw;
+        for (let x = 0; x < W; x++) {
+          const k = y * W + x, i = k * 3;
+          const u = x / (W - 1) - 0.5;
+          // Волны бегут от плеч к низу; к нижнему краю амплитуда растёт
+          const freq = 6 + windLen * 0.015;
+          const wave = Math.sin(t * freq - v * 9 + u * 2.5) + 0.55 * Math.sin(t * freq * 1.7 - v * 15 - u * 4.0);
+          const amp = (flutterK * (4 + Math.min(windLen, 200) * 0.06) + breeze * 0.6) * (0.25 + v);
+          const lat = (midX + this.restLat[k] * LATERAL_W - P[i]) * latK * (0.3 + 0.7 * v);
+          // Впереди плоскости спины — тянет назад; ветерок тоже дует за спину
+          const ahead = -((P[i] - ox) * _bk.x + (P[i + 1] - oy) * _bk.y + (P[i + 2] - oz) * _bk.z) + 0.02;
+          const pb = breeze * 1.2 + (ahead > 0 ? ahead * 140 + 10 : 0);
+          const fx = ext.x + side.x * wave * amp * 0.5 + lift.x * wave * amp + lat + _bk.x * pb;
+          const over = P[i + 1] - topY;
+          const fy = ext.y + side.y * wave * amp * 0.5 + lift.y * wave * amp - (over > 0 ? (over * 60 + 8) * upK : 0) + _bk.y * pb;
+          const fz = ext.z + side.z * wave * amp * 0.5 + lift.z * wave * amp + _bk.z * pb;
+          let vx = (P[i] - Q[i]) * damp, vy = (P[i + 1] - Q[i + 1]) * damp, vz = (P[i + 2] - Q[i + 2]) * damp;
+          Q[i] = P[i]; Q[i + 1] = P[i + 1]; Q[i + 2] = P[i + 2];
+          P[i] += vx + fx * h * h;
+          P[i + 1] += vy + fy * h * h;
+          P[i + 2] += vz + fz * h * h;
+        }
       }
       // Верхний ряд закреплён на плечах
       for (let x = 0; x < W; x++) {

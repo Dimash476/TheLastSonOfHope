@@ -4,30 +4,18 @@ import { HALF, PLANE_HALF, QUAY_X, BIG_PARK } from './world/layout.js';
 // Живой звук мира поверх базового движка (audio.js):
 // полёт (хлопанье плаща, гул сверхзвука, «вжух» мимо зданий, тишина и гул космоса),
 // жизнь города (гомон толпы, восторг и аплодисменты, испуганные возгласы, моторы рядом,
-// прибой, чайки, сверчки ночью), пространство (эхо по окружению)
-// и своя музыка настроения, которая подстраивается под происходящее.
+// прибой, чайки, сверчки ночью) и пространство (эхо по окружению).
+// Своей фоновой музыки у игры нет (убрана по просьбе автора): только треки из music/, тема боя и радио.
 
 const _v = new THREE.Vector3();
 const _segs = [];
-const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
 const ss = THREE.MathUtils.smoothstep;
-
-// Аккорды (MIDI) по настроениям. Тональность ре мажор — светлая, «надежда».
-const MOODS = {
-  calm: { len: 8, cutoff: 1100, gain: 1, bells: [0.5, 1.6], chords: [[50, 57, 62, 66], [45, 57, 61, 64], [47, 54, 62, 66], [43, 55, 59, 62]] },
-  night: { len: 10, cutoff: 700, gain: 0.8, bells: [1.2, 3.0], chords: [[47, 54, 59, 62], [43, 55, 59, 62], [50, 57, 62, 66], [45, 52, 57, 61]] },
-  epic: { len: 4, cutoff: 1800, gain: 1.25, bells: null, chords: [[47, 54, 59, 62], [43, 55, 59, 62], [50, 57, 62, 66], [45, 57, 61, 64]] },
-  space: { len: 12, cutoff: 800, gain: 0.9, bells: [0.8, 2.2], chords: [[50, 57, 61, 66, 69], [52, 59, 64, 68], [50, 57, 62, 69], [47, 54, 61, 66]] },
-};
 
 export class Soundscape {
   constructor(audio) {
     this.a = audio;
     this.built = false;
     this.t = 0;
-    this.scoreOn = true;
-    this.intensity = 0;          // «накал» боя для музыки 0..1
-    this.lastDestroyed = 0;
     this.prevNearest = 1e9;
     this.lastPass = 0;
     this.lastCheer = -100;
@@ -99,23 +87,8 @@ export class Soundscape {
     const crFastD = gain(0.5), crSlowD = gain(0.5);
     crFast.connect(crFastD).connect(crGate.gain); crSlow.connect(crSlowD).connect(crGate.gain);
     cr.connect(crGate).connect(this.cricketGain).connect(a.ambBus);
-
-    // --- музыка
-    this.musicBus = gain(0);
-    this.musicFilter = filt('lowpass', 1100, 0.6);
-    this.musicFilter.connect(this.musicBus);
-    this.musicBus.connect(a.master);
-    this.musicSend = gain(0.6); this.musicBus.connect(this.musicSend).connect(a.reverb);
     this.masterRef = a.master;
-    this.mood = 'calm';
-    this.chordIdx = 0;
-    this.nextChord = ctx.currentTime + 0.5;
-    this.nextBell = ctx.currentTime + 2;
-    this.nextBeat = ctx.currentTime + 0.5;
-    this.beat = 0;
   }
-
-  toggleScore() { this.scoreOn = !this.scoreOn; return this.scoreOn; }
 
   // ---------------------------------------------------------------- голоса толпы
   // Гласная «а/о» из пилы через две форманты — простой синтез голоса
@@ -300,97 +273,6 @@ export class Soundscape {
     this.a.noiseBurst({ dur: 0.5 + 0.3 * (1 - k), freq: 1800 + k * 1600, sweepTo: 300, type: 'bandpass', q: 0.8, gain: 0.1 + 0.25 * k, attack: 0.15, dest: this.a.out(pos) });
   }
 
-  // ---------------------------------------------------------------- музыка
-  padNote(t0, n, len, g) {
-    const ctx = this.a.ctx;
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t0);
-    env.gain.exponentialRampToValueAtTime(g, t0 + Math.min(2, len * 0.3));
-    env.gain.setValueAtTime(g, t0 + len * 0.8);
-    env.gain.exponentialRampToValueAtTime(0.0001, t0 + len + 2.5);
-    for (const det of [-6, 6]) {
-      const o = ctx.createOscillator(); o.type = 'sawtooth';
-      o.frequency.value = midi(n); o.detune.value = det;
-      o.connect(env); o.start(t0); o.stop(t0 + len + 2.6);
-    }
-    env.connect(this.musicFilter);
-  }
-
-  bell(t0, n, g) {
-    const ctx = this.a.ctx;
-    for (const [mul, type, k, dec] of [[1, 'triangle', 1, 2.4], [2.01, 'sine', 0.35, 1.2], [3.98, 'sine', 0.12, 0.6]]) {
-      const o = ctx.createOscillator(); o.type = type; o.frequency.value = midi(n) * mul;
-      const e = ctx.createGain();
-      e.gain.setValueAtTime(0.0001, t0);
-      e.gain.exponentialRampToValueAtTime(g * k, t0 + 0.01);
-      e.gain.exponentialRampToValueAtTime(0.0001, t0 + dec);
-      o.connect(e).connect(this.musicBus);
-      o.start(t0); o.stop(t0 + dec + 0.05);
-    }
-  }
-
-  drum(t0, kind, g) {
-    const ctx = this.a.ctx;
-    if (kind === 'kick') {
-      const o = ctx.createOscillator(); o.frequency.setValueAtTime(110, t0); o.frequency.exponentialRampToValueAtTime(42, t0 + 0.25);
-      const e = ctx.createGain(); e.gain.setValueAtTime(g, t0); e.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.45);
-      o.connect(e).connect(this.musicBus); o.start(t0); o.stop(t0 + 0.5);
-    } else {
-      const s = ctx.createBufferSource(); s.buffer = this.a.noise;
-      const b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = kind === 'snare' ? 1700 : 380; b.Q.value = 0.8;
-      const e = ctx.createGain(); e.gain.setValueAtTime(g, t0); e.gain.exponentialRampToValueAtTime(0.0001, t0 + (kind === 'snare' ? 0.18 : 0.3));
-      s.connect(b).connect(e).connect(this.musicBus); s.start(t0, Math.random() * 2); s.stop(t0 + 0.35);
-    }
-  }
-
-  bassNote(t0, n, g) {
-    const ctx = this.a.ctx;
-    const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midi(n);
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 3;
-    const e = ctx.createGain(); e.gain.setValueAtTime(0.0001, t0);
-    e.gain.exponentialRampToValueAtTime(g, t0 + 0.01); e.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
-    o.connect(lp).connect(e).connect(this.musicBus); o.start(t0); o.stop(t0 + 0.25);
-  }
-
-  updateScore(dt, mood, audible) {
-    const ctx = this.a.ctx, now = ctx.currentTime;
-    // Громкость музыки: тише, если играет своя mp3 или пауза
-    this.musicBus.gain.setTargetAtTime(audible ? 0.075 * MOODS[this.mood].gain : 0, now, 1.2);
-    if (!audible && this.musicBus.gain.value < 0.002) { this.nextChord = now + 0.3; this.nextBeat = now + 0.3; return; }
-    // Аккорды: настроение меняется на границе аккорда
-    while (this.nextChord < now + 0.3) {
-      if (mood !== this.mood) { this.mood = mood; this.chordIdx = 0; }
-      const M = MOODS[this.mood];
-      const ch = M.chords[this.chordIdx % M.chords.length];
-      for (const n of ch) this.padNote(this.nextChord, n, M.len, 0.05 / ch.length * 4);
-      this.musicFilter.frequency.setTargetAtTime(M.cutoff, this.nextChord, 2);
-      this.chord = ch;
-      this.chordIdx++;
-      this.nextChord += M.len;
-    }
-    const M = MOODS[this.mood];
-    // Колокольчики — ноты аккорда выше на октаву-две
-    if (M.bells && this.chord) {
-      while (this.nextBell < now + 0.2) {
-        const n = this.chord[Math.floor(Math.random() * this.chord.length)] + (Math.random() < 0.5 ? 12 : 24);
-        this.bell(this.nextBell, n, 0.06);
-        this.nextBell += M.bells[0] + Math.random() * (M.bells[1] - M.bells[0]);
-      }
-    } else this.nextBell = now + 1;
-    // В бою — басовое остинато и барабаны (120 уд/мин, восьмые)
-    if (this.mood === 'epic' && this.chord) {
-      while (this.nextBeat < now + 0.2) {
-        const b = this.beat % 8;
-        this.bassNote(this.nextBeat, this.chord[0] - 12, 0.16);
-        if (b === 0 || b === 4) this.drum(this.nextBeat, 'kick', 0.7);
-        if (b === 2 || b === 6) this.drum(this.nextBeat, 'snare', 0.25);
-        if (b === 7) this.drum(this.nextBeat, 'tom', 0.3);
-        this.beat++;
-        this.nextBeat += 0.25;
-      }
-    } else this.nextBeat = Math.max(this.nextBeat, now);
-  }
-
   // ---------------------------------------------------------------- кадр
   update({ dt, player, camera, people, traffic, city, env, paused, away = false }) {
     const a = this.a;
@@ -398,9 +280,7 @@ export class Soundscape {
     if (!this.built) this.build();
     // Движок пересобрал выход (самовосстановление) — переподключаем свои слои
     if (this.masterRef !== a.master) {
-      for (const n of [this.capeGain, this.sonicGain, this.highGain, this.musicBus]) { n.disconnect(); n.connect(a.master); }
-      this.musicBus.connect(this.musicSend);
-      this.musicSend.disconnect(); this.musicSend.connect(a.reverb);
+      for (const n of [this.capeGain, this.sonicGain, this.highGain]) { n.disconnect(); n.connect(a.master); }
       this.masterRef = a.master;
     }
     const ctx = a.ctx, t = ctx.currentTime, tc = 0.12;
@@ -522,17 +402,5 @@ export class Soundscape {
       const port = !away && Math.hypot(cam.x - (HALF - 60), 0) < 450 && Math.abs(cam.z) < HALF + 200 && cam.y < 250;
       if ((port || (overSea && cam.y < 400)) && env.night < 0.6) this.gull(_v.set(cam.x + (Math.random() - 0.5) * 80, cam.y + 20, cam.z + (Math.random() - 0.5) * 80).clone());
     }
-
-    // ---- музыка: накал боя растёт от разрушений, лазера и мощных ударов
-    const destroyed = city.destroyed;
-    this.intensity += Math.max(0, destroyed - this.lastDestroyed) * 0.07;
-    this.lastDestroyed = destroyed;
-    if (player.lasering) this.intensity += dt * 0.25;
-    if (player.charge > 0) this.intensity += dt * 0.15;
-    this.intensity = Math.min(1, Math.max(0, this.intensity - dt * 0.05));
-    const mood = inSpace > 0.5 ? 'space' : this.intensity > 0.35 ? 'epic' : env.night > 0.6 ? 'night' : 'calm';
-    // Своя mp3, тема боя или радио (I) — музыка игры молчит
-    const userMusic = (a.music && !a.music.paused) || a.themeOn || a.radioOn;
-    this.updateScore(dt, mood, this.scoreOn && !paused && !userMusic);
   }
 }

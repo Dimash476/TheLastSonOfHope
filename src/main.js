@@ -314,8 +314,28 @@ function setCosmos(on) {
   if ((was && !on && (regionAt(player.pos) !== 'sol' || whiteHole.fall)) || (blackHole.off && blackHole.fall)) resetWorld(true);
 }
 setCosmos(false);
+// Прогрев шейдеров: песок, рельеф, прозрачный с 11 км (растворяется в шар Земли), и прочее, чего с земли не видно,
+// собирали шейдер в миг первого показа — первый подъём к космосу подвисал на ~0,3 с. Теперь всё собирается
+// при старте, в фоне (compileAsync обходит и скрытые объекты)
+let warmed = false;
+function warmWorld() {
+  if (warmed) return;
+  warmed = true;
+  // Мир рисуется в буфер постобработки (без тонмаппинга и sRGB) — шейдеры собираются под него, а не под экран
+  const rt = renderer.getRenderTarget();
+  renderer.setRenderTarget(composer.readBuffer);
+  try {
+    renderer.compileAsync(scene, camera).catch(() => {});
+    const tm = env.terrainMat;
+    tm.transparent = !tm.transparent; tm.needsUpdate = true;
+    renderer.compileAsync(env.terrain, camera, scene).catch(() => {});
+    tm.transparent = !tm.transparent; tm.needsUpdate = true;
+  } catch { /* без прогрева шейдер соберётся при первом показе, как раньше */ }
+  renderer.setRenderTarget(rt);
+}
 function startMode(m) {
   enterMode(m);
+  warmWorld();
   wormhole.newGame();   // новая игра: коллапса нет, земные врата закрыты, пока не прилетишь через них с Ксаррона
   startPlaying();
 }
@@ -585,10 +605,8 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyH') photoUI.classList.toggle('min');
     return;
   }
-  if (e.code === 'KeyN' && !paused) {
-    if (invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
-    else hud.toast(soundscape.toggleScore() ? 'МУЗЫКА: ВКЛ' : 'МУЗЫКА: ВЫКЛ');
-  }
+  // Своей фоновой музыки у игры нет: N — только тема боя во Вторжении
+  if (e.code === 'KeyN' && !paused && invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
   if (e.code === 'KeyI' && !paused && mode === 'sim') hud.toast(radio.cycle());
   // Перемотка Вторжения для проверки комбо: сразу бой с генералом
   if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
@@ -642,6 +660,7 @@ let hitstop = 0;
 function frame() {
   requestAnimationFrame(frame);
   const dt = clock.getDelta();
+  hud.frameDt = dt;   // настоящая длина кадра: спидометр сравнивает с ней, сколько герой пролетел за обрезанный шаг
   step(Math.min(dt, 0.05), !paused);
   shadowTick();
   gpuBegin();
@@ -680,11 +699,8 @@ function step(dt, active) {
     }
     if (input.cycleTime && env.cycleTime) hud.toast(env.cycleTime());
     if (input.cycleWeather && env.cycleWeather) hud.toast(env.cycleWeather());
-    if (input.nextTrack) {
-      if (invasion.active) hud.toast(invasion.theme.next(), 2.6);
-      // Вне Вторжения трек боя не играет: M, как и N, включает и выключает свою музыку
-      else hud.toast(soundscape.toggleScore() ? 'МУЗЫКА: ВКЛ' : 'МУЗЫКА: ВЫКЛ');
-    }
+    // M — свой трек во Вторжении; вне его трек боя не играет, а своей музыки у игры нет
+    if (input.nextTrack && invasion.active) hud.toast(invasion.theme.next(), 2.6);
 
     // Хит-стоп: на долю секунды замедляем время при сильном ударе
     if (player.hitstop > 0) { hitstop = Math.max(hitstop, player.hitstop); player.hitstop = 0; }

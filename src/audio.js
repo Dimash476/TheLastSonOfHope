@@ -10,7 +10,41 @@ const SPEED_OF_SOUND = 343;
 export const MUSIC_VOLUME = 0.55;
 // Дистанции «шин»: звук идёт в ближайшую по расстоянию (постоянные каналы, без лишних узлов)
 const BUS_DIST = [0, 30, 70, 150, 300, 600, 1200, 2500];
-const MAX_VOICES = 200;
+// Потолок одновременных звуков: при 200 обрушение квартала забивало звуковой поток, и звук трещал
+const MAX_VOICES = 140;
+// Гранулы (щебень, осколки) — заранее отфильтрованный шум по полосам, без фильтра на каждую:
+// фильтр с автоматикой на сотни гранул в секунду и был главной нагрузкой звукового потока
+const GRAIN_BANDS = 16, GRAIN_F0 = 120, GRAIN_F1 = 10000, GRAIN_LEN = 0.7;
+const GRAIN_Q = [3, 20];      // мягкие (щебень, гром) и звонкие (стекло, металл)
+const GRAIN_BUDGET = 110;     // гранул за четверть секунды (~440 в секунду)
+// Россыпи гранул (щебень обрушения, осколки стекла, треск взрыва) заранее сведены в буферы: обрушение играет
+// один источник вместо 180 — само число узлов и забивало звуковой поток. Состав каждой — при k = 1,
+// те же гранулы, что прежде звучали по одной: add(время, частота, добротность, длина, громкость)
+const RATTLE_VARIANTS = 3;
+const rnd = Math.random;
+const RATTLES = {
+  glass: { len: 1.8, make(add) {
+    for (let i = 0; i < 67; i++) {
+      const t = Math.pow(rnd(), 1.8) * 1.6;   // плотно в начале, реже к концу (падающие осколки)
+      add(t, 2600 + rnd() * 7000, 14 + rnd() * 30, 0.03 + rnd() * 0.1, (0.18 + rnd() * 0.35) * (1 - t / 1.8));
+    }
+  } },
+  concrete: { len: 0.6, make(add) { for (let i = 0; i < 16; i++) add(rnd() * 0.45, 300 + rnd() * 1900, 3, 0.04 + rnd() * 0.08, 0.2); } },
+  metal: { len: 0.5, make(add) { for (let i = 0; i < 6; i++) add(0.05 + rnd() * 0.4, 1500 + rnd() * 3000, 12, 0.03, 0.12); } },
+  explosion: { len: 2.15, make(add) {
+    for (let i = 0; i < 40; i++) add(0.1 + rnd() * 1.8, 800 + rnd() * 3500, 4, 0.02 + rnd() * 0.05, 0.12);    // треск огня
+    for (let i = 0; i < 25; i++) add(0.4 + rnd() * 1.6, 200 + rnd() * 900, 3, 0.05 + rnd() * 0.1, 0.15);      // град обломков
+  } },
+  crumble: { len: 5.2, make(add) {
+    for (let i = 0; i < 180; i++) {
+      const t = Math.pow(rnd(), 1.4) * 5.2, big = rnd() < 0.3;
+      add(t, big ? 150 + rnd() * 400 : 600 + rnd() * 2200, big ? 2 : 4,
+        big ? 0.08 + rnd() * 0.12 : 0.02 + rnd() * 0.06, (big ? 0.35 : 0.18) * 1.1 * (1 - t / 6.24));
+    }
+  } },
+  footstep: { len: 0.1, make(add) { for (let i = 0; i < 3; i++) add(rnd() * 0.05, 1200 + rnd() * 1500, 5, 0.02, 0.05); } },
+  thunder: { len: 2, make(add) { for (let i = 0; i < 30; i++) add(rnd() * 1.5, 80 + rnd() * 300, 1.5, 0.15 + rnd() * 0.3, 0.25); } },
+};
 
 // Мягкое насыщение (tanh): добавляет гармоники — звук плотнее и «сочнее»
 function softClipCurve(drive) {
@@ -43,11 +77,11 @@ export class GameAudio {
 
   init() {
     if (this.ctx) { this.ctx.resume(); this.music?.paused && this.musicOn && !this.musicHold && this.musicAllowed && this.music.play().catch(() => {}); return; }
-    // Буфер звука побольше обычного (~10 мс): когда кадр тяжёлый и звуков много, звуковой поток успевает
-    // и звук не рвётся и не заикается. Задержка остаётся незаметной (десятки мс)
+    // Буфер звука ~40 мс (обычный — ~10): когда кадр тяжёлый и звуков много, звуковой поток успевает
+    // и звук не рвётся и не заикается. Задержка остаётся незаметной
     const AC = window.AudioContext || window.webkitAudioContext;
     let ctx;
-    try { ctx = new AC({ latencyHint: 'balanced' }); } catch { ctx = new AC(); }
+    try { ctx = new AC({ latencyHint: 0.04 }); } catch { try { ctx = new AC({ latencyHint: 'balanced' }); } catch { ctx = new AC(); } }
     this.ctx = ctx;
     // Браузер может приостановить звук (переключение окна, гарнитура) — сразу возобновляем
     ctx.onstatechange = () => { if (ctx.state !== 'running' && ctx.state !== 'closed' && !this.paused) ctx.resume().catch(() => {}); };
@@ -64,6 +98,7 @@ export class GameAudio {
       last = (last + 0.02 * w[i]) / 1.02;
       b[i] = last * 3.5;
     }
+    this.bakeSounds();
 
     // Эхо города: отклик — затухающий стерео-шум с ранними отражениями
     this.reverb = ctx.createConvolver();
@@ -523,18 +558,110 @@ export class GameAudio {
   }
 
   makeImpulse(seconds, decay) {
-    const ctx = this.ctx, n = Math.floor(ctx.sampleRate * seconds);
+    const ctx = this.ctx, n = Math.floor(ctx.sampleRate * seconds), nEarly = ctx.sampleRate * 0.12;
     const buf = ctx.createBuffer(2, n, ctx.sampleRate);
     for (let c = 0; c < 2; c++) {
       const d = buf.getChannelData(c);
-      for (let i = 0; i < n; i++) {
-        const t = i / n;
-        // Ранние отражения от фасадов + плотный «хвост»
-        const early = i < ctx.sampleRate * 0.12 && Math.random() < 0.004 ? 1.5 : 0;
-        d[i] = ((Math.random() * 2 - 1) + early) * Math.pow(1 - t, decay);
+      // Спад считается раз в 64 отсчёта, между ними — по прямой: степень на каждый отсчёт стоила ~0,1 с на первом клике
+      for (let i0 = 0; i0 < n; i0 += 64) {
+        const e0 = Math.pow(1 - i0 / n, decay), e1 = Math.pow(Math.max(0, 1 - (i0 + 64) / n), decay);
+        for (let i = i0, iEnd = Math.min(n, i0 + 64); i < iEnd; i++) {
+          // Ранние отражения от фасадов + плотный «хвост»
+          const early = i < nEarly && Math.random() < 0.004 ? 1.5 : 0;
+          d[i] = ((Math.random() * 2 - 1) + early) * (e0 + (e1 - e0) * (i - i0) / 64);
+        }
       }
     }
     return buf;
+  }
+
+  // Полоса банка гранул: белый шум через ту же полосовую формулу, что у фильтра WebAudio (пик 0 дБ), —
+  // гранула из банка звучит как прежняя с фильтром. Полосы по логарифму от 120 Гц до 10 кГц, две добротности
+  bakeBand(q, k) {
+    const ctx = this.ctx, sr = ctx.sampleRate, n = Math.floor(sr * GRAIN_LEN);
+    const f = GRAIN_F0 * Math.pow(GRAIN_F1 / GRAIN_F0, k / (GRAIN_BANDS - 1));
+    const w0 = 2 * Math.PI * f / sr, al = Math.sin(w0) / (2 * q), a0 = 1 + al;
+    const b0 = al / a0, b2 = -al / a0, a1 = -2 * Math.cos(w0) / a0, a2 = (1 - al) / a0;
+    const buf = ctx.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < n; i++) {
+      const x = Math.random() * 2 - 1, y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      d[i] = y;
+    }
+    return { f, buf };
+  }
+
+  // Полоса банка для гранулы и скорость воспроизведения до точной частоты (соседние полосы — треть октавы)
+  grainBand(freq, q) {
+    const x = Math.log(Math.max(freq, 1) / GRAIN_F0) / Math.log(GRAIN_F1 / GRAIN_F0) * (GRAIN_BANDS - 1);
+    const band = this.grains[q < 8 ? 0 : 1][Math.max(0, Math.min(GRAIN_BANDS - 1, Math.round(x)))];
+    return [band, Math.max(0.5, Math.min(2, freq / band.f))];
+  }
+
+  // Заготовки (полосы гранул, затем россыпи) считаются по кусочку, ~4 мс за раз: разом они подвешивали первый клик.
+  // Пока полос нет, гранул нет; пока нет россыпи — она звучит гранулами по одной
+  bakeSounds() {
+    const sr = this.ctx.sampleRate, banks = GRAIN_Q.map(() => []), jobs = [];
+    GRAIN_Q.forEach((q, c) => { for (let k = 0; k < GRAIN_BANDS; k++) jobs.push(() => banks[c].push(this.bakeBand(q, k))); });
+    jobs.push(() => { this.grains = banks; return true; });
+    this.rattles = {};
+    for (const key of ['crumble', 'concrete', 'glass', 'explosion', 'metal', 'footstep', 'thunder']) {
+      for (let v = 0; v < RATTLE_VARIANTS; v++) {
+        let j = null;
+        jobs.push(() => {
+          if (!j) {
+            const buf = this.ctx.createBuffer(1, Math.ceil(sr * RATTLES[key].len), sr), list = [];
+            RATTLES[key].make((...g) => list.push(g));
+            j = { buf, out: buf.getChannelData(0), list, i: 0 };
+          }
+          for (let n = 0; n < 6 && j.i < j.list.length; n++) this.mixGrain(j.out, ...j.list[j.i++]);
+          if (j.i < j.list.length) return false;
+          (this.rattles[key] ||= []).push(j.buf);
+          return true;
+        });
+      }
+    }
+    const next = () => {
+      const t0 = performance.now();
+      while (jobs.length && performance.now() - t0 < 4) if (jobs[0]()) jobs.shift();
+      if (jobs.length) setTimeout(next, 0);
+    };
+    next();
+  }
+
+  // Гранула в буфер: кусок полосы банка с той же огибающей, что была у узла громкости (1 мс подъём, спад до 1e-4)
+  mixGrain(out, t0, freq, q, dur, gain) {
+    if (!(gain > 0)) return;
+    const sr = this.ctx.sampleRate, [band, rate] = this.grainBand(freq, q), d = band.buf.getChannelData(0), gl = d.length;
+    const i0 = Math.floor(t0 * sr), na = Math.max(1, Math.round(sr * 0.001)), nd = Math.max(1, Math.round((dur - 0.001) * sr));
+    let pos = rnd() * Math.max(0, gl - 2 - (na + nd) * rate);
+    // Читать за концом полосы нельзя: undefined дал бы NaN во всём буфере
+    const len = Math.min(na + nd, out.length - i0, Math.floor((gl - 2 - pos) / rate));
+    const m = Math.pow(1e-4 / gain, 1 / nd);
+    let i = 0, e = gain;
+    for (; i < Math.min(na, len); i++, pos += rate) { const j = pos | 0; out[i0 + i] += (d[j] + (d[j + 1] - d[j]) * (pos - j)) * gain * i / na; }
+    for (; i < len; i++, pos += rate) { const j = pos | 0; out[i0 + i] += (d[j] + (d[j + 1] - d[j]) * (pos - j)) * e; e *= m; }
+  }
+
+  // Россыпь key: один источник с громкостью gmul; len — короче полной (слабый удар): к концу плавно гаснет
+  rattle(dest, key, gmul = 1, len = Infinity) {
+    if (!this.ctx || !(gmul > 0)) return;
+    const R = RATTLES[key], vars = this.rattles?.[key];
+    len = Math.min(len, R.len);
+    if (!vars?.length) { R.make((t, f, q, d, g) => { if (t < len) this.grain(dest, t, f, q, d, g * gmul); }); return; }
+    if (this.voices >= MAX_VOICES) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    this.voices++;
+    src.onended = () => { this.voices--; };
+    src.buffer = vars[Math.floor(rnd() * vars.length)];
+    src.playbackRate.value = 0.94 + rnd() * 0.12;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gmul, t);
+    if (len < R.len) { g.gain.setValueAtTime(gmul, t + len * 0.75); g.gain.linearRampToValueAtTime(0, t + len); }
+    src.connect(g).connect(dest || this.master);
+    src.start(t); src.stop(t + len + 0.05);
   }
 
   // ---------------------------------------------------------------- музыка
@@ -618,7 +745,8 @@ export class GameAudio {
     while (i < BUS_DIST.length - 1 && d > (BUS_DIST[i] + BUS_DIST[i + 1]) / 2) i++;
     // Панорама: звук справа — в правом канале. Вблизи (меньше 3 м) — по центру.
     const r = this.listenerRight;
-    if (!pos || !r || d < 3) return this.buses[i];
+    // Голоса почти кончились — звук всё равно отбросят: панораму не создаём впустую
+    if (!pos || !r || d < 3 || this.voices >= MAX_VOICES - 10) return this.buses[i];
     const pan = this.ctx.createStereoPanner();
     const k = ((pos.x - this.listener.x) * r.x + (pos.y - this.listener.y) * r.y + (pos.z - this.listener.z) * r.z) / d;
     pan.pan.value = Math.max(-1, Math.min(1, k)) * Math.min(0.9, d / 20);
@@ -676,14 +804,26 @@ export class GameAudio {
   }
 
   // Короткая «гранула» резонансного шума — щелчок осколка, камешек
+  // Гранула — кусок шума нужной полосы из банка (bakeBand): источник и громкость, без своего фильтра
   grain(dest, t0, freq, q, dur, gain) {
-    // Ограничитель: не больше ~1000 гранул в секунду, чтобы массовые разрушения не грузили процессор
-    const now = this.ctx.currentTime;
+    // Ограничитель: не больше ~440 гранул в секунду, чтобы массовые разрушения не грузили звуковой поток
+    const ctx = this.ctx, now = ctx.currentTime;
     if (now - (this.budgetT || 0) > 0.25) { this.budgetT = now; this.grainCount = 0; }
-    if (++this.grainCount > 250) return;
-    // Гранулы не занимают последние 60 голосов — они зарезервированы под удары и взрывы
-    if (this.voices > MAX_VOICES - 60) return;
-    this.noiseBurst({ dur, freq, type: 'bandpass', q, gain, attack: 0.001, delay: t0, dest });
+    if (++this.grainCount > GRAIN_BUDGET) return;
+    // Гранулы не занимают последние 50 голосов — они зарезервированы под удары и взрывы
+    if (this.voices > MAX_VOICES - 50 || !this.grains || !Number.isFinite(t0 + freq + dur + gain)) return;
+    const [band, rate] = this.grainBand(freq, q), t = now + t0;
+    const src = ctx.createBufferSource();
+    this.voices++;
+    src.onended = () => { this.voices--; };
+    src.buffer = band.buf;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(gain, 0.0002), t + 0.001);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(g).connect(dest || this.master);
+    src.start(t, Math.random() * Math.max(0, GRAIN_LEN - (dur + 0.05) * rate)); src.stop(t + dur + 0.05);
   }
 
   // Общий «тяжёлый» слой: суббас + тело + щелчок. Делает удары плотными и весомыми
@@ -706,13 +846,8 @@ export class GameAudio {
     this.noiseBurst({ dur: 0.22, freq: 1800, type: 'highpass', gain: 0.7 * k, attack: 0.001, dest: o });
     this.noiseBurst({ dur: 0.12, freq: 900, type: 'bandpass', q: 1.5, gain: 0.35 * k, attack: 0.002, dest: o }); // «тело» разбитого листа
     this.noiseBurst({ dur: 0.35, freq: 5200, type: 'bandpass', q: 0.8, gain: 0.3 * k, attack: 0.002, dest: o });
-    const n = Math.round(22 + 45 * k);
-    for (let i = 0; i < n; i++) {
-      // Плотно в начале, реже к концу (падающие осколки)
-      const t = Math.pow(Math.random(), 1.8) * (0.9 + 0.7 * k);
-      const f = 2600 + Math.random() * 7000;
-      this.grain(o, t, f, 14 + Math.random() * 30, 0.03 + Math.random() * 0.1, (0.18 + Math.random() * 0.35) * k * (1 - t / 1.8));
-    }
+    // Десятки звонких осколков: слабее удар — меньше их и короче россыпь
+    this.rattle(o, 'glass', k * Math.sqrt((22 + 45 * k) / 67), 1.1 + 0.7 * k);
   }
 
   // Бетон: глухой удар + хруст
@@ -723,7 +858,7 @@ export class GameAudio {
     this.tone({ dur: 0.32, from: 85, to: 32, gain: 0.6 * k, dest: o });
     this.noiseBurst({ dur: 0.22, freq: 700, gain: 0.6 * k, attack: 0.002, dest: o });
     this.noiseBurst({ dur: 0.012, freq: 3500, type: 'highpass', gain: 0.4 * k, attack: 0.0005, dest: o }); // щелчок
-    for (let i = 0; i < 16; i++) this.grain(o, Math.random() * 0.45, 300 + Math.random() * 1900, 3, 0.04 + Math.random() * 0.08, 0.2 * k);
+    this.rattle(o, 'concrete', k);
   }
 
   // Металл: удар + негармонический звон + дребезг
@@ -737,7 +872,7 @@ export class GameAudio {
     }
     this.noiseBurst({ dur: 0.08, freq: 2500, type: 'bandpass', q: 1.2, gain: 0.5 * k, attack: 0.001, dest: o });
     this.tone({ dur: 0.2, from: 90, to: 40, gain: 0.5 * k, dest: o });
-    for (let i = 0; i < 6; i++) this.grain(o, 0.05 + Math.random() * 0.4, 1500 + Math.random() * 3000, 12, 0.03, 0.12 * k);
+    this.rattle(o, 'metal', k);
   }
 
   // Удар кулаком: тяжёлый «бум» + щелчок + материал цели
@@ -769,8 +904,7 @@ export class GameAudio {
     this.boom(k, pos);
     const o = this.out(pos);
     // Треск огня и град обломков
-    for (let i = 0; i < 40 * k; i++) this.grain(o, 0.1 + Math.random() * 1.8, 800 + Math.random() * 3500, 4, 0.02 + Math.random() * 0.05, 0.12 * k);
-    for (let i = 0; i < 25 * k; i++) this.grain(o, 0.4 + Math.random() * 1.6, 200 + Math.random() * 900, 3, 0.05 + Math.random() * 0.1, 0.15 * k);
+    this.rattle(o, 'explosion', k * Math.sqrt(k));
   }
 
   // Обрушение: гул, сотни камней щебня, иногда стон стальных конструкций
@@ -786,13 +920,8 @@ export class GameAudio {
     this.noiseBurst({ dur: len, freq: 160, gain: 0.7 + 0.5 * k, attack: 0.25, brown: true, dest: o });
     this.noiseBurst({ dur: len * 0.7, freq: 450, type: 'bandpass', q: 0.7, gain: 0.3 + 0.3 * k, attack: 0.15, dest: o }); // хруст середины
     this.tone({ dur: 1.6 + k, from: 48, to: 26, gain: 0.45 * k, dest: o });
-    const n = Math.round(40 + 140 * k);
-    for (let i = 0; i < n; i++) {
-      const t = Math.pow(Math.random(), 1.4) * len;
-      const big = Math.random() < 0.3;
-      this.grain(o, t, big ? 150 + Math.random() * 400 : 600 + Math.random() * 2200, big ? 2 : 4,
-        big ? 0.08 + Math.random() * 0.12 : 0.02 + Math.random() * 0.06, (big ? 0.35 : 0.18) * (0.5 + k * 0.6) * (1 - t / (len * 1.2)));
-    }
+    // Сотни камней щебня одним буфером: слабее обрушение — тише и короче
+    this.rattle(o, 'crumble', (0.5 + 0.6 * k) / 1.1 * Math.sqrt((40 + 140 * k) / 180), len);
     if (k > 0.4 && Math.random() < 0.6) {
       // Стон металла: низкий тон с медленным «плаванием»
       const ctx = this.ctx, t = ctx.currentTime + 0.2;
@@ -818,7 +947,7 @@ export class GameAudio {
     if (!this.ctx) return;
     this.tone({ dur: 0.14, from: 70, to: 38, gain: 0.35 * k });
     this.noiseBurst({ dur: 0.07, freq: 900, gain: 0.12 * k, attack: 0.002 });
-    for (let i = 0; i < 3; i++) this.grain(this.master, Math.random() * 0.05, 1200 + Math.random() * 1500, 5, 0.02, 0.05 * k);
+    this.rattle(this.master, 'footstep', k);
   }
 
   // Приземление: удар о землю, осыпающаяся крошка
@@ -866,7 +995,7 @@ export class GameAudio {
     if (!this.ctx) return;
     const o = this.out(null);
     this.noiseBurst({ dur: 4.5, freq: 260, sweepTo: 50, gain: 0.85, attack: 0.04, brown: true, dest: o });
-    for (let i = 0; i < 30; i++) this.grain(o, Math.random() * 1.5, 80 + Math.random() * 300, 1.5, 0.15 + Math.random() * 0.3, 0.25);
+    this.rattle(o, 'thunder');
   }
 
   update(speed, paused, rain = 0, inSpace = 0) {

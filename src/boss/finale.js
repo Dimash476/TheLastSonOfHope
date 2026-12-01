@@ -312,8 +312,8 @@ export class Finale {
     X.poseQ.copy(this.q0).premultiply(_q.setFromAxisAngle(this.spinAxis, this.ang));
     const hot = smoothstep(1400, 3200, speed) * smoothstep(800, 3000, X.pos.y);
     I.fx.setLoop('entry', hot * 0.8, 0.3);
-    if (hot > 0.02) I.story.plasma.update(_c.copy(X.c).addScaledVector(_b.copy(_a).normalize(), 2), _b, hot, rdt);
-    else I.story.plasma.mesh.visible = false;
+    if (hot > 0.02) I.story.plasma.update(rdt, _c.copy(X.c).addScaledVector(_b.copy(_a).normalize(), 2), _b, hot, 0.6);
+    else I.story.plasma.hide();
     // Дымный след: с земли его видно раньше, чем его самого
     if (speed > 400 && X.pos.y < 5000) {
       for (let k = 0; k < 3; k++) I.world.dust.burst(_c.lerpVectors(this.prev, X.pos, k / 3).addScaledVector(UP, 1), 1, { size: [9, 18], speed: 3, life: [1.4, 3], color: 0x4f483f, alpha: 0.6 });
@@ -341,7 +341,7 @@ export class Finale {
   // Удар о землю: воронка, ударная волна, и генерал лежит в центре
   impact() {
     const I = this.inv, X = I.xarg, P = I.player, to = this.to;
-    I.story.plasma.mesh.visible = false;
+    I.story.plasma.hide();
     I.fx.setLoop('entry', 0, 0.05);
     I.world.audio?.setMuffle?.(0);
     I.fx.meteor(to.clone(), 0.72);

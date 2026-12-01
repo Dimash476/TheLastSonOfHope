@@ -13,6 +13,7 @@ const SPAWN = STEPPE ? DISTRICTS.downtown : { x: 0, z: 0 };
 
 const _qI = new THREE.Quaternion();
 const CAPE_INERTIA = 0.6;  // доля поворота тела, которую плащ «не замечает» (инерция ткани)
+const CAPE_LAG = 0.12;     // рад за кадр: больше этого плащ от поворота тела не отстаёт
 // Галактический уровень (W + Shift + Tab): разгон и торможение — во столько-то раз за секунду (по логарифму)
 const GAL_RUSH_K = Math.log(P.galaxySpeed / P.spaceBoostSpeed) / P.galaxyRush;
 const GAL_BRAKE_K = Math.log(P.galaxySpeed / P.starSpeed) / P.galaxyBrake;
@@ -475,7 +476,12 @@ export class Player {
       this.prevVel = (this.prevVel || new THREE.Vector3()).copy(this.vel);
       // Поворот тела за кадр: ткань почти не поворачивается вместе с ним (инерция)
       const frameRot = this.prevRootQ ? inv.clone().multiply(this.prevRootQ) : null;
-      if (frameRot) frameRot.slerp(_qI, 1 - CAPE_INERTIA);
+      // Рывок корпуса (сцена боя ставит позу сразу, кувырок от удара) ткань не отстаёт больше чем на CAPE_LAG:
+      // иначе при развороте на 180° она оставалась в мире и оказывалась у героя на груди
+      if (frameRot) {
+        const ang = 2 * Math.acos(Math.min(1, Math.abs(frameRot.w)));
+        frameRot.slerp(_qI, 1 - (ang > 1e-4 ? Math.min(CAPE_INERTIA, CAPE_LAG / ang) : CAPE_INERTIA));
+      }
       this.prevRootQ = (this.prevRootQ || new THREE.Quaternion()).copy(this.root.quaternion);
       this.model.updateCape(dt, g, wind, this.grounded, frameRot);
     }

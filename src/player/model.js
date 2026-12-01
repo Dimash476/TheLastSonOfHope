@@ -560,7 +560,8 @@ export class HeroModel {
       seg(s + 'Leg', s + 'Foot', 0.1);
       seg(s + 'Arm', s + 'ForeArm', 0.085);
     }
-    this.cape.update(dt, aL, aR, gravity, wind);
+    // Спина у таза: в изогнутой позе (отброс, удар) ниже поясницы «за спиной» — за тазом, а не за грудью
+    this.cape.update(dt, aL, aR, gravity, wind, back, hipsBack, hips.clone().addScaledVector(hipsBack, 0.08));
   }
 
   rigQuat(name) {

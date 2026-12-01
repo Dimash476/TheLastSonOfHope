@@ -62,6 +62,26 @@ export class HUD {
     }
   }
 
+  // До 1000 м/с спидометр показывает, сколько герой на самом деле пролетел за настоящее время, а не скорость в расчёте:
+  // при низком FPS шаг обрезан до 0,05 с и герой летит медленнее, а у земли или стены скорость в цифрах есть, а движения нет.
+  // Выше — по расчёту: там плавающее начало и «беговая дорожка» межгалактики, а перелёт глазом не измерить
+  // Смещение делится на длину того же кадра (frameDt из main.js), а не на часы, замеренные в другой миг: иначе цифры дрожат
+  trueSpeed(player, dt) {
+    const v = player.vel.length();
+    const fdt = this.frameDt ?? dt;   // шаги без кадра (проверка ботом) идут без frameDt
+    this.frameDt = null;
+    if (!this.lastPos) { this.lastPos = player.pos.clone(); this.shownV = v; return v; }
+    const moved = this.lastPos.distanceTo(player.pos);
+    this.lastPos.copy(player.pos);
+    // Пауза, перенос (K, врата, смена региона) — не скорость
+    if (!(dt > 1e-5) || !(fdt > 1e-5)) return v < 1000 ? this.shownV : v;
+    const real = moved / fdt;
+    if (v >= 1000 || fdt > 0.5 || real > v * 2 + 50) { this.shownV = v; return v; }
+    // Сглаживание ~0,4 с: при неровном FPS каждый кадр даёт свою скорость, цифры не должны прыгать
+    this.shownV += (real - this.shownV) * (1 - Math.exp(-fdt / 0.4));
+    return this.shownV < 0.3 ? 0 : this.shownV;
+  }
+
   show(v) { this.el.hud.classList.toggle('hidden', !v); }
   toggleHelp() {
     // В бою подсказка по умолчанию скрыта (#hud.fight): там H её показывает
@@ -76,7 +96,7 @@ export class HUD {
   }
 
   update(dt, player, city) {
-    const speed = player.vel.length();
+    const speed = this.trueSpeed(player, dt);
     // Скорость в км/ч; от 1000 м/с — в км/с
     if (speed < 1000) {
       this.el.speed.textContent = Math.round(speed * 3.6);
