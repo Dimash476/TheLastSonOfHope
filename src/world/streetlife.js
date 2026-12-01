@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, BLOCK, blockAt, inMega, riverZAt, riverHWAt, roadCut } from './layout.js';
+import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, BLOCK, blockAt, inMega, riverZAt, riverHWAt } from './layout.js';
 import { VEHICLE_TYPES, createVehicleMaterial } from './vehicles.js';
 
 // Уличная жизнь: светофоры на перекрёстках, скамейки, урны, гидранты, остановки
@@ -55,9 +55,6 @@ export class StreetLife {
       const x = -HALF + k * CITY.block, z = -HALF + l * CITY.block;
       if (Math.max(Math.abs(x), Math.abs(z)) > lim || inPark(x, z) || onBridge(x, z)) continue;
       if (blockAt(x + 1, z + 1) !== BLOCK.URBAN && blockAt(x - 1, z - 1) !== BLOCK.URBAN) continue;
-      // Светофор — только на настоящем перекрёстке (в Сарыдале часть улиц убрана суперкварталами)
-      const arms = !roadCut(k, l - 1, k, l) + !roadCut(k - 1, l - 1, k - 1, l) + !roadCut(k - 1, l, k, l) + !roadCut(k - 1, l - 1, k, l - 1);
-      if (arms < 3) continue;
       const o = curb + 0.9;
       // Каждый столб смотрит навстречу своему потоку машин
       add('signal', x + o, z + o, Math.PI);
@@ -74,9 +71,7 @@ export class StreetLife {
       if (Math.abs(line) > lim) continue;
       for (let seg = -HALF; seg < HALF; seg += CITY.block) {
         if (seg < -lim || seg >= lim) continue;
-        const si = Math.round((seg + HALF) / CITY.block), cut = [roadCut(si, k - 1, si, k), roadCut(k - 1, si, k, si)];
         for (const side of [-1, 1]) for (const axis of [0, 1]) {
-          if (cut[axis]) continue;
           for (const t of [18, 50, 82]) {
             const a = seg + t;
             // axis 0: улица вдоль X (z = line); axis 1: вдоль Z (x = line)
@@ -108,9 +103,7 @@ export class StreetLife {
       if (Math.abs(line) > lim) continue;
       for (let seg = -HALF; seg < HALF; seg += CITY.block) {
         if (seg < -lim || seg >= lim) continue;
-        const si = Math.round((seg + HALF) / CITY.block), cut = [roadCut(si, k - 1, si, k), roadCut(k - 1, si, k, si)];
         for (const side of [-1, 1]) for (const axis of [0, 1]) {
-          if (cut[axis]) continue;
           for (const t of [24, 36, 64, 76]) {
             if (rnd() > 0.22) continue;
             const a = seg + t, off = curb - 1.6;

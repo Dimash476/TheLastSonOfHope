@@ -6,10 +6,9 @@ import { EyeLaser } from './laser.js';
 import { FrostBreath } from './breath.js';
 import { EnergyDraw } from './absorb.js';
 import { BODIES, CAP_NY, REGION, REGIONS, nearestBody, bodyGroundAt } from '../world/bodies.js';
-import { STEPPE, DISTRICTS } from '../world/layout.js';
 
 // Точка старта: крыша в деловом центре (в степной столице он на левом берегу)
-const SPAWN = STEPPE ? DISTRICTS.downtown : { x: 0, z: 0 };
+const SPAWN = { x: 0, z: 0 };
 
 const _qI = new THREE.Quaternion();
 const CAPE_INERTIA = 0.6;  // доля поворота тела, которую плащ «не замечает» (инерция ткани)

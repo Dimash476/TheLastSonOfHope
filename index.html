@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>The Last son of Hope</title>
   <link rel="stylesheet" href="style.css" />
+  <!-- Шрифт титров сюжета (как three.js, приходит из сети) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" />
   <script type="importmap">
     {
       "imports": {
@@ -64,7 +68,8 @@
       <kbd>L</kbd> — перемотка: сразу бой с генералом (для проверки комбо)<br />
       <kbd>R</kbd> схватить за шею и нести (поэтому здесь <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> не разгоняет) · в руке: <kbd>R</kbd> отпустить · <kbd>ЛКМ</kbd>/<kbd>B</kbd> швырнуть · <kbd>F</kbd> раскрутить и швырнуть<br />
       <kbd>F</kbd> издалека — сразу в раскрутку (поэтому здесь <kbd>W</kbd>+<kbd>F</kbd> не разгоняет) · <kbd>Shift</kbd>+<kbd>W</kbd> улететь из боя в любой момент<br />
-      <kbd>N</kbd> тема боя · <kbd>M</kbd> свой трек или пауза · <kbd>Z</kbd> в его луч — силы равны, <kbd>Z</kbd>+<kbd>ЛКМ</kbd> — продавить · <kbd>Y</kbd> холод — десант вязнет, метель вмораживает в лёд · <kbd>Tab</kbd> захват цели</span>
+      <kbd>N</kbd> тема боя · <kbd>M</kbd> свой трек или пауза · <kbd>Z</kbd> в его луч — силы равны, <kbd>Z</kbd>+<kbd>ЛКМ</kbd> — продавить · <kbd>Y</kbd> холод — десант вязнет, метель вмораживает в лёд · <kbd>Tab</kbd> захват цели</span><br />
+      <span class="dim">В Сюжете: <kbd>ЛКМ</kbd> в сцене — пропустить её · <kbd>N</kbd> музыка сюжета вкл/выкл</span>
     </div>
 
     <!-- Битва с боссом -->
@@ -83,6 +88,8 @@
     <div id="boss-marker" class="hidden"><div class="pin"></div><span id="boss-marker-d"></span></div>
     <div id="hurt-flash"></div>
     <div id="map-fade"></div>
+    <!-- Затемнение сцен сюжета: под титрами и репликами -->
+    <div id="story-fade"></div>
 
     <!-- Вторжение -->
     <div id="cine-bars"><i></i><i></i></div>
@@ -90,6 +97,10 @@
     <div id="inv-sub" class="hidden"></div>
     <div id="inv-hint" class="hidden"></div>
     <div id="inv-radio" class="hidden"></div>
+    <!-- Сюжет -->
+    <div id="story-sub" class="hidden"><div id="story-sub-who"></div><div id="story-sub-text"></div></div>
+    <div id="story-radio" class="hidden"></div>
+    <div id="story-card"><div id="story-card-kicker"></div><div id="story-card-title"></div></div>
     <div id="dialog" class="hidden">
       <canvas id="dialog-face" width="240" height="300"></canvas>
       <div id="dialog-who"></div>
@@ -138,31 +149,23 @@
           <div class="mode-title">Вторжение</div>
           <div class="mode-desc">С Ксаррона прилетает генерал Ксарг. Сначала он предложит сдаться. Откажешься — бой за Землю, от города до космоса.</div>
         </button>
-        <button class="mode locked" id="mode-story">
-          <span class="badge">В разработке</span>
+        <button class="mode story" id="mode-story">
+          <span class="badge">Пролог</span>
           <div class="mode-title">Сюжет</div>
-          <div class="mode-desc">История героя: кто он, откуда пришёл и что ему предстоит.</div>
+          <div class="mode-desc">История Адриана: кто он, откуда пришёл и что ему предстоит. Готов пролог «Ночь перед присягой», главы — в работе.</div>
         </button>
       </div>
-      <!-- Выбор города для Симулятора -->
-      <div id="cities" class="hidden">
-        <button class="mode city" data-city="coast">
-          <div class="mode-title">Приморский город</div>
-          <div class="mode-desc">Небоскрёбы у моря, порт и пляж, горы на горизонте и Райский остров.</div>
-        </button>
-        <button class="mode city steppe" data-city="steppe">
-          <div class="mode-title">Сарыдала</div>
-          <div class="mode-desc">Степная столица: широкая река с набережными, новый левый берег с парадной осью, старый правый, микрорайоны, частный сектор и степь до горизонта.</div>
-        </button>
-        <div class="cities-foot"><button id="cities-back">Назад</button></div>
+      <!-- Сюжет: продолжить, новая игра, главы -->
+      <div id="story-menu" class="hidden">
+        <div id="story-menu-btns">
+          <button id="story-continue"><b>Продолжить</b><span id="story-continue-sub"></span></button>
+          <button id="story-new"><b>Новая игра</b><span>с пролога</span></button>
+        </div>
+        <div id="story-confirm" class="hidden">Начать заново? Прогресс сюжета сотрётся. <button id="story-confirm-yes">Да, заново</button> <button id="story-confirm-no">Нет</button></div>
+        <div class="story-head">Главы</div>
+        <div id="story-chapters"></div>
+        <button id="story-back">Назад</button>
       </div>
-      <!-- После перезагрузки в другой город: начать выбранный режим -->
-      <div id="go-btns" class="hidden">
-        <div id="go-title"></div>
-        <button id="go-btn">Начать</button>
-        <button id="go-menu">Главное меню</button>
-      </div>
-      <div id="story-note" class="hidden">Сюжетная часть сейчас в разработке. А пока — свободный полёт в симуляторе!</div>
       <!-- Итог битвы -->
       <div id="battle-end" class="hidden">
         <div id="end-title"></div>

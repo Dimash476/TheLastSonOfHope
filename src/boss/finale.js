@@ -26,6 +26,10 @@ const LAST_V = 2600;      // м/с: быстрее его в этом кадре
 const RIM = 8;            // м от тела до места, где встаёт герой
 const STOP = 2.4;         // м: где останавливается
 const LIE = Math.PI / 2 * 0.98, PROPPED = 1.0;
+// Подъём к флагману (25–31.3 с сцены) идёт за 2,9 с: смотреть на долгий полёт скучно, дальше всё раньше на 3,4 с
+const RISE0 = 25, RISE1 = 31.3, RISE_LEN = 2.9;
+const sceneT = (t) => (t < RISE0 ? t : t < RISE0 + RISE_LEN ? RISE0 + (t - RISE0) * (RISE1 - RISE0) / RISE_LEN : t + RISE1 - RISE0 - RISE_LEN);
+const BEAM_SOUND = 8;    // с: гул колонны звучит пару кругов (петля 4 с) и стихает, свет остаётся
 
 // [с какой секунды, текст, сколько висит]
 const WORDS = [
@@ -69,6 +73,8 @@ export class Finale {
     this.fleet = new Fleet(inv.scene, inv.ship, inv.world);
     this.left = new THREE.Vector3();
     this.carryQ = new THREE.Quaternion();
+    this.headX = new THREE.Vector3();
+    this.headH = new THREE.Vector3();
     this.crew = [];
   }
 
@@ -142,6 +148,9 @@ export class Finale {
     this.calm(true);
     X.clearShot();
     X.go('scene');
+    // Повержен у земли — у него остался флаг «лежит», и модель каждый кадр прижималась бы к земле:
+    // десант улетал бы к флагману без него. Тело дальше ведёт сцена
+    X.deadDown = false;
     X.knock = 99;
     X.vel.set(0, 0, 0);
     X.blow = null;
@@ -444,6 +453,7 @@ export class Finale {
     I.fx.play('slam', { gain: 0.35, pos: P.pos });
     I.theme.shot('fallen', undefined, 0.95);
     this.spoken = 0;
+    this.wordsPlan = -1;
     this.go('walk');
   }
 
@@ -552,6 +562,12 @@ export class Finale {
     X.model.setRage(0.8 - 0.55 * smoothstep(11.8, 14.8, t));
     headOf(X.model, X.c, _b);
     headOf(P.model, I.heroC, _c);
+    // Камера была привязана к головам напрямую и шаталась из стороны в сторону: голова героя поворачивается
+    // за мышью. Герой здесь стоит — его точка держится весь план; за генералом (он приподнимается) — сглаженно, ~0,4 с
+    const plan = t < 5 ? 0 : t < 8.2 ? 1 : t < 11.8 ? 2 : 3;
+    if (plan !== this.wordsPlan) { this.wordsPlan = plan; this.headX.copy(_b); this.headH.copy(_c); }
+    _b.copy(this.headX.lerp(_b, 1 - Math.exp(-2.5 * I.realDt)));
+    _c.copy(this.headH);
     _d.subVectors(_c, _b).normalize();
     if (t < 5 || (t >= 8.2 && t < 11.8)) {
       // Через плечо героя вниз, второй раз ближе
@@ -600,7 +616,7 @@ export class Finale {
   }
 
   // ---------------------------------------------------------------- отлёт
-  // ~46 с, восемь планов:
+  // ~46 с сцены (на экране ~42,6: подъём к флагману ускорен, см. sceneT), восемь планов:
   //  0–5.5    небо: дым ушёл, корабль за кораблём выходит из прыжка над городом, герой смотрит вверх;
   //  5.5–12.5 флагман: огромный, проходит над камерой и встаёт над воронкой;
   //  12.5–15.5 брюхо закрывает небо, створки ангара расходятся, колонна света падает до земли;
@@ -710,7 +726,7 @@ export class Finale {
   }
 
   departFrame() {
-    const I = this.inv, S = this.shot, F = this.fleet, X = I.xarg, P = I.player, W = I.world, t = this.t;
+    const I = this.inv, S = this.shot, F = this.fleet, X = I.xarg, P = I.player, W = I.world, t = sceneT(this.t);
     const crew = this.crew;
     P.lockDir.copy(this.rim).negate();
 
@@ -725,6 +741,7 @@ export class Finale {
     F.hangarK = smoothstep(12.5, 14.2, t) * (1 - smoothstep(31.8, 33.2, t));
     if (t > 12.6 && this.once('doors')) I.fx.play('shipBlast', { gain: 0.45, rate: 0.55 });
     if (t > 13.8 && this.once('beam')) { F.beamOn = true; I.fx.setLoop('beamLock', 0.3, 1.2); }
+    if (t > 13.8 + BEAM_SOUND && this.once('beamQuiet')) I.fx.setLoop('beamLock', 0, 1.5);
     if (t > 31.5 && this.once('beamOff')) { F.beamOn = false; I.fx.setLoop('beamLock', 0, 1.5); }
 
     // Десант падает по колонне и встаёт вокруг генерала

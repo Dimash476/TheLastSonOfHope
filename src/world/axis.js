@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY, WORLD } from '../config.js';
-import { MEGA_SITES, RIVER_Z, RIVER_HALF_W, RIVERSIDE_HALF, HALF, PLANE_HALF, isBridgeRoad, STEPPE, riverZAt, riverHWAt } from './layout.js';
-import { beachK, urbanScore } from './steppeplan.js';
+import { MEGA_SITES, RIVER_Z, RIVER_HALF_W, RIVERSIDE_HALF, HALF, PLANE_HALF, isBridgeRoad, riverZAt, riverHWAt } from './layout.js';
 import { createTintMaterial } from './beach.js';
 
 // Парадная ось левого берега и набережные: бульвары с длинными бассейнами, «поющими»
@@ -83,15 +82,8 @@ export class Axis {
     this.lamps = [];
     this.benches = [];
     this.buildBoulevards();
-    // В степи набережные идут вдоль излучины, пешеходных мостов два
-    if (STEPPE) {
-      this.buildSteppeEmbankments();
-      this.buildFootbridge(-150);
-      this.buildFootbridge(2250);
-    } else {
-      this.buildEmbankments();
-      this.buildFootbridge(-100);
-    }
+    this.buildEmbankments();
+    this.buildFootbridge(-100);
     this.flushStreet();
   }
 
@@ -229,85 +221,10 @@ export class Axis {
     this.boatWins = this.add(winGeo, wins, null, 2500, false, this.glowMat);
   }
 
-  // ---------------------------------------------------------------- набережные степной реки
-  // Гранитный парапет вдоль обоих берегов излучины (по касательной к берегу), лестницы,
-  // фонари и скамейки; на пляжах парапета нет — там зонтики и лежаки; теплоходы у берега
-  buildSteppeEmbankments() {
-    const granite = 0xa8a298;
-    const parapet = part(B(1, 1.0, 0.6, 0, 0.5, 0), granite);
-    const segs = [], steps = [], umbrellas = [], loungers = [];
-    const bridgeNear = (x) => {
-      const k = Math.round((x + HALF) / CITY.block);
-      return isBridgeRoad(k) && Math.abs(x - (-HALF + k * CITY.block)) < 13;
-    };
-    const footNear = (x) => Math.abs(x + 150) < 6 || Math.abs(x - 2250) < 6;
-    const slope = (x) => (riverZAt(x + 1) - riverZAt(x - 1)) / 2;
-    const L = PLANE_HALF - 30;
-    for (const side of [-1, 1]) {
-      for (let x = -L; x < L; x += 4) {
-        const xm = x + 2;
-        if (bridgeNear(xm) || footNear(xm)) continue;
-        // За чертой города берег естественный — без гранита
-        if (urbanScore(xm, riverZAt(xm) + side * (riverHWAt(xm) + 40)) < 0) continue;
-        const k = beachK(xm, side), s = slope(xm), rot = -Math.atan(s);
-        const z = riverZAt(xm) + side * (riverHWAt(xm) + 0.3);
-        if (k > 0.25) {
-          // Пляж: зонтики с парой лежаков в несколько рядов
-          if (k > 0.8 && Math.abs((xm % 16 + 16) % 16 - 8) < 2) for (const row of [10, 20, 30]) {
-            const zz = z + side * row;
-            umbrellas.push(mx(xm, 0, zz, 0));
-            loungers.push(mx(xm - 1.2, 0, zz + side * 1.5, rot), mx(xm + 1.2, 0, zz + side * 1.5, rot));
-          }
-          continue;
-        }
-        const st = Math.abs(((xm + 150) % 300 + 300) % 300 - 150) < 4;
-        const m = new THREE.Matrix4().compose(_v.set(xm, 0, z), _q.setFromAxisAngle(UP, rot), _s.set(4.05 * Math.hypot(1, s), 1, 1));
-        if (st) { steps.push(mx(xm, 0, z, side > 0 ? rot : rot + Math.PI)); continue; }
-        segs.push(m);
-      }
-      for (let x = -L + 12; x < L; x += 28) {
-        if (bridgeNear(x) || footNear(x) || beachK(x, side) > 0.25) continue;
-        if (urbanScore(x, riverZAt(x) + side * (riverHWAt(x) + 40)) < 0) continue;
-        const z = riverZAt(x) + side * (riverHWAt(x) + 2.2), rot = -Math.atan(slope(x));
-        this.lamps.push([x, z, rot + (side > 0 ? -Math.PI / 2 : Math.PI / 2)]);
-        if (!bridgeNear(x + 14)) this.benches.push([x + 14, riverZAt(x + 14) + side * (riverHWAt(x + 14) + 3.2), rot + (side > 0 ? Math.PI : 0)]);
-      }
-    }
-    this.add(parapet, segs, null, 1800, false);
-    const stair = M(Array.from({ length: 6 }, (_, k) => part(B(4, 0.25, 0.5, 0, -k * 0.27, -k * 0.5 - 0.3), granite)));
-    this.add(stair, steps, null, 900, false);
-    const umbrella = M([part(C(0.04, 0.04, 2.4, 0, 1.2, 0, 6), 0xe8e4dc), part(new THREE.ConeGeometry(1.5, 0.5, 10, 1, true).translate(0, 2.45, 0), 0xffffff, 1)]);
-    this.add(umbrella, umbrellas, [0xe84a3a, 0xf2c030, 0x3a8ad8, 0xf4f0e8, 0x2aa88a], 700, false);
-    const lounger = M([part(B(0.7, 0.12, 1.9, 0, 0.32, 0), 0xf4f0e8), part(B(0.7, 0.1, 0.7, 0, 0.55, -0.75).rotateX(-0.6), 0xf4f0e8)]);
-    this.add(lounger, loungers, null, 500, false);
-    // Теплоходы-рестораны у гранитных берегов
-    const boat = M([
-      part(new THREE.CapsuleGeometry(3.2, 22, 4, 12).rotateZ(Math.PI / 2).scale(1, 0.45, 1), 0xf4f1ea),
-      part(B(22, 0.2, 6.2, 0, 1.1, 0), 0x8a6238),
-      part(B(16, 2.4, 5.2, -1, 2.4, 0), 0xf4f1ea),
-      part(B(16.2, 0.8, 5.4, -1, 2.6, 0), 0x2a3a48),
-      part(B(17, 0.15, 6, -1, 3.65, 0), 0x2a5a8a),
-      part(B(6, 1.6, 4.4, -2, 4.5, 0), 0xf4f1ea),
-      part(C(0.3, 0.3, 1.6, 4, 5.0, 0, 8), 0x2a5a8a),
-    ]);
-    const boats = [], wins = [];
-    for (const [x, side] of [[-3100, 1], [-1800, -1], [-900, 1], [300, -1], [900, 1], [2700, -1], [3300, -1]]) {
-      if (bridgeNear(x) || beachK(x, side) > 0) continue;
-      const z = riverZAt(x) + side * (riverHWAt(x) - 6), rot = -Math.atan(slope(x));
-      boats.push(mx(x, WL - 0.3, z, rot));
-      for (const sz of [-1, 1]) {
-        const o = new THREE.Vector3(-1, 2.6, sz * 2.72).applyAxisAngle(UP, rot);
-        wins.push(new THREE.Matrix4().compose(_v.set(x + o.x, WL - 0.3 + o.y, z + o.z), _q.setFromAxisAngle(UP, rot), _s.set(16, 0.6, 1)));
-      }
-    }
-    this.add(boat, boats, null, 2500);
-    this.boatWins = this.add(new THREE.BoxGeometry(1, 1, 0.05), wins, null, 2500, false, this.glowMat);
-  }
-
   // ---------------------------------------------------------------- пешеходный мост-арка
   buildFootbridge(x) {
     const rz = riverZAt(x), hw = riverHWAt(x);
-    const zA = rz - hw - 4, zB = rz + hw + 4, L = zB - zA, H = STEPPE ? 46 : 34;
+    const zA = rz - hw - 4, zB = rz + hw + 4, L = zB - zA, H = 34;
     const parts = [];
     // Настил чуть выгнут, две белые арки над ним, ванты к краям настила
     const deckY = (t) => 0.6 + Math.sin(Math.PI * t) * 2.2;

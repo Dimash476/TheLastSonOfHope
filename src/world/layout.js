@@ -1,5 +1,4 @@
-import { CITY, WORLD, MAP } from '../config.js';
-import * as SP from './steppeplan.js';
+import { CITY, WORLD } from '../config.js';
 import { mulberry32, clamp, smoothstep, lerp } from '../utils.js';
 
 // Общая раскладка карты: типы кварталов, районы, река, мосты, набережная,
@@ -9,20 +8,17 @@ import { mulberry32, clamp, smoothstep, lerp } from '../utils.js';
 export const BLOCK = {
   URBAN: 0, PARK: 1, SUBURB: 2, RIVER: 3, EMPTY: 4,
   BIGPARK: 5, INDUSTRIAL: 6, PORT: 7, STADIUM: 8, BEACH: 9, MEGA: 10,
-  // Только у степной карты: проспект-бульвар, развязка с монументом, двор микрорайона, частный сектор
-  AVENUE: 11, ROUND: 12, YARD: 13, PRIVATE: 14,
 };
-export const STEPPE = MAP === 'steppe';
 
 export const HALF = CITY.grid * CITY.block * 0.5;          // 4400 м — край сетки
 export const PLANE_HALF = HALF + 250;                      // плоская «городская» земля
 export const RIVER_Z = -HALF + CITY.riverRow * CITY.block + CITY.block / 2; // центр русла
 export const RIVER_HALF_W = CITY.block / 2 - CITY.road / 2 - CITY.sidewalk; // 38 м
-export const QUAY_X = STEPPE ? 1e7 : HALF + CITY.road / 2 + CITY.sidewalk + 12; // набережная: восточнее — море (в степи моря нет)
+export const QUAY_X = HALF + CITY.road / 2 + CITY.sidewalk + 12; // набережная: восточнее — море
 export const SEA_BED = -14;
 
 // Районы (центры и радиусы, м). Центры новых районов — в центрах кварталов.
-export const DISTRICTS = STEPPE ? SP.S_DISTRICTS : {
+export const DISTRICTS = {
   downtown: { x: 0, z: 0, r: 560, h: 340 },
   midtown: { x: 1250, z: -1100, r: 380, h: 280 },
   westgate: { x: -2050, z: -850, r: 400, h: 300 },     // деловой квартал на западе с башнями-близнецами
@@ -33,13 +29,13 @@ export const DISTRICTS = STEPPE ? SP.S_DISTRICTS : {
   campus: { x: 850, z: -2550, r: 250 },                // университетский городок
 };
 // Телебашня «Надежда» — на своей площади у южного берега реки (центр квартала)
-export const TV_TOWER = STEPPE ? SP.S_TV_TOWER : { x: -1650, z: 450 };
-export const LANDMARK = STEPPE ? SP.S_LANDMARK : { x: -50, z: -150 };                // главный небоскрёб
-export const BIG_PARK = STEPPE ? SP.S_BIG_PARK : { minX: -700, minZ: -1500, maxX: -300, maxZ: -1100 };
-export const POND = STEPPE ? SP.S_POND : { x: -500, z: -1300, r: 58 };
-export const STADIUM = STEPPE ? SP.S_STADIUM : { x: 850, z: 950 };
+export const TV_TOWER = { x: -1650, z: 450 };
+export const LANDMARK = { x: -50, z: -150 };                // главный небоскрёб
+export const BIG_PARK = { minX: -700, minZ: -1500, maxX: -300, maxZ: -1100 };
+export const POND = { x: -500, z: -1300, r: 58 };
+export const STADIUM = { x: 850, z: 950 };
 // Городской пляж на юго-востоке: от прибрежной улицы (x = HALF − 100) песок уходит в море
-export const BEACH = STEPPE ? { x0: 1e7, minZ: 0, maxZ: 0, x1: 1e7 } : { x0: HALF - 100 + CITY.road / 2 + CITY.sidewalk, minZ: 2000, maxZ: HALF, x1: PLANE_HALF };
+export const BEACH = { x0: HALF - 100 + CITY.road / 2 + CITY.sidewalk, minZ: 2000, maxZ: HALF, x1: PLANE_HALF };
 export const inBeach = (x, z) => x > BEACH.x0 - 0.5 && z > BEACH.minZ && z < BEACH.maxZ && x < BEACH.x1 + 400;
 // Пирс развлечений: от набережной над пляжем в море, в конце — широкая площадка с аттракционами
 export const PIER = { z: 2750, len: 370, w: 18, platFrom: 230, platW: 66 };
@@ -55,7 +51,7 @@ export function beachHeight(x) {
 }
 
 // Городки вдали (центры кратны 100 м — дороги совпадают с сеткой шейдера)
-export const TOWNS = STEPPE ? SP.S_TOWNS : [
+export const TOWNS = [
   { x: -8000, z: -6000, grid: 10, seed: 11 },
   { x: -3000, z: 10000, grid: 8, seed: 22 },
   { x: 9000, z: -11000, grid: 6, seed: 33 },
@@ -66,10 +62,10 @@ export const TOWNS = STEPPE ? SP.S_TOWNS : [
 // Парадная ось левого берега (в духе новой столицы): цепочка площадей 3×3 вдоль одной линии —
 // шатёр, бульвар с фонтанами, башня с золотым шаром, бульвар, золотые башни, бульвар, дворец.
 // На правом берегу напротив — пирамида, к северо-западу — большая мечеть.
-export const AXIS = STEPPE ? SP.S_AXIS : { z: 750, kinds: [[-550, 'tent'], [-250, 'boulevard'], [50, 'crownTower'], [350, 'boulevard'], [650, 'twinGold'], [950, 'boulevard'], [1250, 'palace']] };
+export const AXIS = { z: 750, kinds: [[-550, 'tent'], [-250, 'boulevard'], [50, 'crownTower'], [350, 'boulevard'], [650, 'twinGold'], [950, 'boulevard'], [1250, 'palace']] };
 // Мечеть — южнее прежнего места гигантской сферы (−1150; −150), чтобы сфера стояла там же, где всегда
-export const AXIS_EXTRA = STEPPE ? SP.S_AXIS_EXTRA : [[1250, -50, 'pyramid'], [-1250, -750, 'mosque']];
-export const RIVERSIDE_HALF = STEPPE ? 0 : 2600;                 // набережные-скверы: |x| меньше этого
+export const AXIS_EXTRA = [[1250, -50, 'pyramid'], [-1250, -750, 'mosque']];
+export const RIVERSIDE_HALF = 2600;                 // набережные-скверы: |x| меньше этого
 const inRect = (x, z, R) => x > R.minX && x < R.maxX && z > R.minZ && z < R.maxZ;
 const inCircle = (x, z, D) => Math.hypot(x - D.x, z - D.z) < D.r;
 export const inOldTown = (x, z) => inCircle(x, z, DISTRICTS.oldtown);
@@ -78,7 +74,7 @@ export const inCampus = (x, z) => inCircle(x, z, DISTRICTS.campus);
 export const inNewCity = (x, z) => inCircle(x, z, DISTRICTS.newcity);
 
 // ---------------------------------------------------------------- кварталы
-export const blockTypes = STEPPE ? SP.steppeBlockTypes(BLOCK, HALF, CITY.grid, CITY.block) : (() => {
+export const blockTypes = (() => {
   const g = CITY.grid, rnd = mulberry32(CITY.seed + 5);
   const t = new Uint8Array(g * g);
   for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
@@ -107,12 +103,6 @@ export const blockTypes = STEPPE ? SP.steppeBlockTypes(BLOCK, HALF, CITY.grid, C
   return t;
 })();
 
-// Характер застройки квартала (только в степи, иначе нули): см. ZONE_ID в steppeplan.js
-export const blockZones = STEPPE ? SP.S_ZONES : new Uint8Array(CITY.grid * CITY.grid);
-export const zoneAt = (x, z) => {
-  const i = Math.floor((x + HALF) / CITY.block), j = Math.floor((z + HALF) / CITY.block);
-  return i < 0 || j < 0 || i >= CITY.grid || j >= CITY.grid ? 0 : blockZones[j * CITY.grid + i];
-};
 
 export function blockAt(x, z) {
   const i = Math.floor((x + HALF) / CITY.block), j = Math.floor((z + HALF) / CITY.block);
@@ -147,8 +137,6 @@ export const MEGA_SITES = (() => {
   for (const [x, kind] of AXIS.kinds) axis.push(axisSite(x, AXIS.z, kind));
   for (const [x, z, kind] of AXIS_EXTRA) axis.push(axisSite(x, z, kind));
   for (const s of axis) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) blockTypes[(s.j + b) * g + (s.i + a)] = BLOCK.MEGA;
-  // В степной столице только свои доминанты: без телебашни, сферы и случайных гигантов
-  if (STEPPE) return axis;
   const free = (i, j, n) => {
     for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) {
       const t = blockTypes[(j + b) * g + (i + a)];
@@ -203,22 +191,6 @@ export const MEGA_SITES = (() => {
   for (const s of sites) for (let a = -s.n; a <= s.n; a++) for (let b = -s.n; b <= s.n; b++) blockTypes[(s.j + b) * g + (s.i + a)] = BLOCK.MEGA;
   return sites;
 })();
-// Суперкварталы степной столицы (после мега-площадей: их клетки уже помечены)
-export const SUPERS = STEPPE ? SP.buildSuper(blockTypes, BLOCK, CITY.grid, HALF, CITY.block) : [];
-// Нет ли улицы между соседними кварталами (i0, j0) и (i1, j1). У приморского города улицы есть везде.
-// За краем сетки — степь: улица у края есть, только если квартал не степь
-export function roadCut(i0, j0, i1, j1) {
-  if (!STEPPE) return false;
-  const g = CITY.grid;
-  if (j0 === j1) {
-    const i = Math.min(i0, i1);
-    if (i < 0 || i >= g - 1) { const k = i < 0 ? 0 : g - 1; return j0 >= 0 && j0 < g && blockTypes[j0 * g + k] === BLOCK.EMPTY; }
-    return j0 >= 0 && j0 < g && SP.JOIN_E[j0 * g + i] === 1;
-  }
-  const j = Math.min(j0, j1);
-  if (j < 0 || j >= g - 1) { const k = j < 0 ? 0 : g - 1; return i0 >= 0 && i0 < g && blockTypes[k * g + i0] === BLOCK.EMPTY; }
-  return i0 >= 0 && i0 < g && SP.JOIN_N[j * g + i0] === 1;
-}
 
 // Мега-площадь, в которую попадает точка (pad > 0 — отступ внутрь от краёв, например под тротуары)
 export function inMega(x, z, pad = 0) {
@@ -227,7 +199,7 @@ export function inMega(x, z, pad = 0) {
 }
 
 // Дороги вдоль оси Z (x = -HALF + k*block) пересекают реку. Мост — на каждой второй.
-export const isBridgeRoad = STEPPE ? SP.sBridgeRoad : (k) => k % 2 === 0;
+export const isBridgeRoad = (k) => k % 2 === 0;
 
 // ---------------------------------------------------------------- шум
 function hash2(ix, iz) {
@@ -256,7 +228,6 @@ function ridged(x, z, oct = 5) {
 
 // Береговая линия: у города море подходит прямо к набережной, дальше — неровный берег
 export const coastX = (z) => {
-  if (STEPPE) return 1e7;
   const wild = HALF + 750 + (fbm(z * 0.0004, 3.7, 3) - 0.5) * 900;
   return lerp(QUAY_X, wild, smoothstep(PLANE_HALF, PLANE_HALF + 2500, Math.abs(z)));
 };
@@ -264,27 +235,24 @@ export const coastX = (z) => {
 // Равнины (0..1): широкие луга и поля между горными массивами
 export function plainK(x, z) {
   const far = smoothstep(PLANE_HALF + 300, PLANE_HALF + 2200, Math.max(Math.abs(x), Math.abs(z)));
-  if (STEPPE) return far;   // степь — сплошь равнина
   return far * smoothstep(0.6, 0.44, fbm(x * 0.00011 + 3.3, z * 0.00011 - 5.1, 3));
 }
 
 // Лес на холмах вокруг города (маска 0..1): нужна и рельефу (цвет), и деревьям
 export function forestMask(x, z, h) {
   const d = Math.hypot(x, z);
-  // В степи лес — только редкие берёзовые колки
-  if (STEPPE) return smoothstep(PLANE_HALF + 300, PLANE_HALF + 1200, Math.max(Math.abs(x), Math.abs(z))) * smoothstep(0.64, 0.7, fbm(x * 0.0016 + 13.1, z * 0.0016 - 7.7, 3)) * smoothstep(-2, 2, h);
   const ring = smoothstep(PLANE_HALF + 200, PLANE_HALF + 900, Math.max(Math.abs(x), Math.abs(z))) * (1 - smoothstep(10000, 15000, d)) * (1 - 0.85 * plainK(x, z));
   const n = smoothstep(0.47, 0.56, fbm(x * 0.0009 + 13.1, z * 0.0009 - 7.7, 4));
   // Хвойный пояс поднимается по склонам до ~1,7 км, выше — альпийские луга
   return ring * n * (1 - smoothstep(1300, 1800, h)) * smoothstep(2, 10, h);
 }
 
-const LAKES = STEPPE ? SP.S_LAKES : [
+const LAKES = [
   { x: -6500, z: 2500, r: 950 },
   { x: 2500, z: -6800, r: 700 },
   { x: -4200, z: -9200, r: 600 },
 ];
-const ISLANDS = STEPPE ? [] : [
+const ISLANDS = [
   { x: 6400, z: 1600, r: 520, h: 45 },
   { x: 7800, z: -2600, r: 850, h: 140 },
   { x: 5600, z: 4600, r: 420, h: 30 },
@@ -450,7 +418,6 @@ export const terrainHeightRaw = (x, z) => terrainCore(x, z, true);
 export const terrainBaseRaw = (x, z) => terrainCore(x, z, false);
 const BASE_KEEP = 120;
 function terrainCore(x, z, withMountains) {
-  if (STEPPE) return steppeTerrain(x, z);
   const dCity = Math.max(Math.abs(x), Math.abs(z));
   // Под городской плоскостью рельеф прячем глубже русла (иначе он закрыл бы реку и море)
   if (dCity < PLANE_HALF - 150) return x > QUAY_X ? SEA_BED : WORLD.riverBed - 3;
@@ -504,29 +471,6 @@ function terrainCore(x, z, withMountains) {
   return h;
 }
 
-// Степь: едва заметные увалы у города, дальше пологие сопки; река уходит за горизонт
-// той же излучиной, что и в городе; мелкие озёра. Гор нет — ломать за городом нечего
-function steppeTerrain(x, z) {
-  const dCity = Math.max(Math.abs(x), Math.abs(z));
-  if (dCity < PLANE_HALF - 150) return WORLD.riverBed - 3;
-  let h = (fbm(x * 0.00025, z * 0.00025, 4) - 0.42) * 70 + (fbm(x * 0.0011 + 4.0, z * 0.0011, 3) - 0.5) * 16;
-  h += Math.pow(Math.max(0, fbm(x * 0.00009 + 9.0, z * 0.00009 - 2.0, 4) - 0.5) * 2, 2) * 520 * smoothstep(8000, 15000, Math.hypot(x, z));
-  h = Math.max(h, 2) * smoothstep(PLANE_HALF, PLANE_HALF + 2500, dCity);
-  for (const L of LAKES) {
-    const d = Math.hypot(x - L.x, z - L.z) * (1 + 0.25 * (fbm(x * 0.002, z * 0.002, 2) - 0.5));
-    h = lerp(-6, h, smoothstep(L.r * 0.65, L.r * 1.25, d));
-  }
-  for (const t of TOWNS) {
-    const r = t.grid * CITY.block * 0.5;
-    const d = Math.max(Math.abs(x - t.x), Math.abs(z - t.z));
-    h = lerp(-0.3, h, smoothstep(r + 100, r + 1400, d));
-  }
-  h = lerp(h, -0.3, 1 - smoothstep(PLANE_HALF - 100, PLANE_HALF + 600, dCity));
-  // Русло — после выравнивания у города, иначе оно засыпало бы реку на краю плоскости
-  const w = SP.riverHW(x), dz = Math.abs(z - SP.riverZ(x));
-  return lerp(h, WORLD.riverBed + 1, 1 - smoothstep(w * 0.85, w * 2.2, dz));
-}
-
 // ---------------------------------------------------------------- сетка высот для физики
 export const TERRAIN_RES = 512;   // ячейка ~86 м
 export const TERRAIN_TILE = 32;   // плитка сетки рельефа (16×16 плиток по ~2,75 км)
@@ -551,20 +495,13 @@ export function sampleTerrain(x, z) {
 }
 
 // Центр русла и полуширина реки в точке x (в приморском городе река прямая)
-export const riverZAt = STEPPE ? SP.riverZ : () => RIVER_Z;
-export const riverHWAt = STEPPE ? SP.riverHW : () => RIVER_HALF_W;
+export const riverZAt = () => RIVER_Z;
+export const riverHWAt = () => RIVER_HALF_W;
 export const inRiver = (x, z) => Math.abs(z - riverZAt(x)) < riverHWAt(x) && Math.abs(x) < PLANE_HALF;
-// Высота берега степной реки: гранитный откос или пологий пляж уходит к дну
-export function steppeBankHeight(x, z) {
-  const dz = z - SP.riverZ(x), t = SP.riverHW(x) - Math.abs(dz);
-  if (t < 0) return 0;
-  return Math.max(WORLD.riverBed, t * WORLD.riverBed / SP.bankRun(x, dz > 0 ? 1 : -1));
-}
-// Шейдерные функции реки: riverZ(x), riverHW(x), beachK(x, side)
-export const RIVER_GLSL = STEPPE ? SP.RIVER_GLSL : `
+// Шейдерные функции реки: riverZ(x), riverHW(x)
+export const RIVER_GLSL = `
   float riverZ(float x) { return ${RIVER_Z.toFixed(1)}; }
-  float riverHW(float x) { return ${RIVER_HALF_W.toFixed(1)}; }
-  float beachK(float x, float side) { return 0.0; }`;
+  float riverHW(float x) { return ${RIVER_HALF_W.toFixed(1)}; }`;
 export const inPond = (x, z) => Math.hypot(x - POND.x, z - POND.z) < POND.r;
 
 // ---------------------------------------------------------------- дорожки парков
@@ -591,10 +528,8 @@ export function groundHeight(x, z) {
   if (Math.abs(x) < PLANE_HALF && Math.abs(z) < PLANE_HALF) {
     if (inBeach(x, z)) return beachHeight(x);
     if (x > QUAY_X) return SEA_BED;
-    if (STEPPE) return inPond(x, z) ? WORLD.riverBed : steppeBankHeight(x, z);
     return inRiver(x, z) || inPond(x, z) ? WORLD.riverBed : 0;
   }
-  if (STEPPE) return sampleTerrain(x, z);
   // Райский остров — точная высота (пляж, скалы, склоны вулкана)
   const ih = islandHeight(x, z);
   if (ih !== null) return ih;

@@ -154,7 +154,7 @@ export const GIANTS = {
   dome: { aspect: 0.62, slices: 5, radial: 64,
     profile: (y) => { const h = y / 0.62; return h < 0.4 ? 0.5 : 0.5 * Math.sqrt(Math.max(0, 1 - ((h - 0.4) / 0.6) ** 2)); },
     part: (y) => { const h = y / 0.62; return h < 0.4 ? 3 : (Math.abs(h - 0.4) < 0.01 ? 2 : 0); } },
-  // Глухой купол той же формы (мечеть, цирк Сарыдалы): без окон, светлый пояс у основания
+  // Глухой купол той же формы (мечеть): без окон, светлый пояс у основания
   cupola: { aspect: 0.62, slices: 5, radial: 64,
     profile: (y) => { const h = y / 0.62; return h < 0.4 ? 0.5 : 0.5 * Math.sqrt(Math.max(0, 1 - ((h - 0.4) / 0.6) ** 2)); },
     part: (y) => { const h = y / 0.62; return Math.abs(h - 0.4) < 0.01 ? 2 : 1; } },

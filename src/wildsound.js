@@ -85,11 +85,12 @@ export class WildSound {
     return new THREE.Vector3(cam.x + Math.cos(ang) * r, cam.y + y0 + Math.random() * (y1 - y0), cam.z + Math.sin(ang) * r);
   }
 
-  update({ dt, camera, env, world, paused, menu = paused, slow = 1, away = false }) {
+  // quiet — идёт сцена сюжета: у неё своя музыка, пляжная вечеринка молчит
+  update({ dt, camera, env, world, paused, menu = paused, slow = 1, away = false, quiet = false }) {
     const a = this.a;
     if (!a.ctx || !a.ambBus) return;
     if (!this.built) this.build();
-    this.updatePartyTrack(world, camera, env, menu, slow, dt);
+    this.updatePartyTrack(world, camera, env, menu || quiet, slow, dt);
     const ctx = a.ctx, t = ctx.currentTime, cam = camera.position;
     const r = Math.max(Math.abs(cam.x), Math.abs(cam.z));
     const outside = r > PLANE_HALF;
@@ -160,8 +161,9 @@ export class WildSound {
     const isl = outside ? islandSample(cam.x, cam.z) : null;
     const coastK = isl ? (1 - ss(Math.abs(isl.sd), 20, 280)) * (1 - ss(cam.y - Math.max(0, isl.h), 20, 260)) : 0;
     this.isleSurf.gain.setTargetAtTime(coastK * 0.14 * (1 - rain * 0.3), t, 0.8);
-    const party = world.island?.party;
-    if (party) {
+    const party = quiet ? null : world.island?.party;
+    if (!party) this.party.at = 0;
+    else {
       _p.set(party.x, cam.y < 60 ? 2 : 6, party.z);
       const pk = (1 - ss(_p.distanceTo(cam), 40, 420)) * (1 - rain * 0.7);
       if (pk > 0.01) {

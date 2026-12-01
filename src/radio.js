@@ -1,4 +1,4 @@
-import { SPACE, MAP } from './config.js';
+import { SPACE } from './config.js';
 import { QUAY_X, HALF } from './world/layout.js';
 
 // Радио в Симуляторе (клавиша I): три земные станции и «Голос Тарвэна» на Ксарроне.
@@ -9,14 +9,14 @@ import { QUAY_X, HALF } from './world/layout.js';
 
 const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
-const CITY = MAP === 'steppe' ? 'Сарыдала' : 'город';
+const CITY = 'город';
 
 // ---------------------------------------------------------------- станции
 // prog — аккорды (MIDI) по тактам, bass — басовая нота такта, lead — мелодия такта [шаг, нота, длина в шагах]
 const STATIONS = [
   {
     id: 'city', name: 'ГОРОД FM', freq: '101.4', bpm: 118,
-    ident: `ГОРОД FM 101.4 — хиты ${MAP === 'steppe' ? 'Сарыдалы' : 'города'} с телебашни «Надежда».`,
+    ident: `ГОРОД FM 101.4 — хиты города с телебашни «Надежда».`,
     prog: [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]],
     bass: [45, 41, 48, 43],
     lead: [
@@ -150,7 +150,7 @@ const PAIR = { chaseWin: 'chase', chaseLost: 'chase', fireWin: 'fire', catWin: '
 // Где это: грубо по месту героя
 function where(p) {
   const r = Math.max(Math.abs(p.x), Math.abs(p.z));
-  if (MAP !== 'steppe' && p.x > QUAY_X - 40) return 'У моря';
+  if (p.x > QUAY_X - 40) return 'У моря';
   if (r < 900) return 'В самом центре';
   if (r < HALF) return 'В городе';
   return 'За городом';

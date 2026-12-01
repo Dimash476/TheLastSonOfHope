@@ -4,6 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 
 import { createInputState, KeyboardMouseSource, HandSource, endFrame } from './input.js';
 import { Environment } from './world/environment.js';
@@ -36,12 +37,11 @@ import { Props } from './world/props.js';
 import { Space } from './world/space.js';
 import { BlackHole, WHITE_HOLE } from './world/blackhole.js';
 import { setRegion, regionAt } from './world/bodies.js';
-import { SPACE, WORLD, MAP } from './config.js';
+import { SPACE, WORLD } from './config.js';
 import { Wormhole } from './world/wormhole.js';
 import { XARRON_GATE } from './world/portal.js';
 import { PlanetMap } from './world/planetmap.js';
 import { Trees } from './world/trees.js';
-import { ParkedCars } from './world/parked.js';
 import { Soundscape } from './soundscape.js';
 import { WildSound } from './wildsound.js';
 import { BossBattle } from './boss/battle.js';
@@ -52,6 +52,8 @@ import { Galaxy } from './world/galaxy.js';
 import { XarronLife } from './xarron/index.js';
 import { Radio } from './radio.js';
 import { Scenes } from './world/scenes.js';
+import { Campaign } from './story/campaign.js';
+import { CHAPTERS } from './story/chapters.js';
 
 // Туман со светом солнца — до создания и компиляции материалов
 installSunFog();
@@ -84,12 +86,29 @@ const mainPass = new RenderPass(scene, camera);
 mainPass.clear = false;      // не стираем цвет космоса
 mainPass.clearDepth = true;  // но глубину — стираем
 composer.addPass(mainPass);
+// Глубина резкости — только в крупных планах сцен сюжета (Campaign включает и ставит фокус)
+const bokeh = new BokehPass(scene, camera, { focus: 5, aperture: 0.0025, maxblur: 0.009 });
+bokeh.enabled = false;
+composer.addPass(bokeh);
 // Плавающее начало координат: у Луны и планет (сотни и тысячи км от центра) основную сцену
 // рисуем со сдвигом к камере — иначе float32 в матрицах костей героя заметно дрожит.
 // Ближе 65 км не сдвигаем: город и рельеф считают узоры по мировым координатам
 // (а дальше 60 км их всё равно отсекает дальняя плоскость камеры)
 const FAR_ORIGIN = 65000;
 function renderFrame() {
+  // Площадка сюжета (Тарвэн ночью, комнаты): своя сцена вместо мира, без космоса за ней
+  const stage = campaign.stageScene;
+  if (stage) {
+    const was = [spacePass.enabled, blackHole.pass.enabled, whiteHole.pass.enabled, godRays.enabled, mainPass.clear];
+    spacePass.enabled = blackHole.pass.enabled = whiteHole.pass.enabled = godRays.enabled = false;
+    mainPass.scene = stage;
+    mainPass.clear = true;
+    camera.updateMatrixWorld();
+    composer.render();
+    mainPass.scene = scene;
+    [spacePass.enabled, blackHole.pass.enabled, whiteHole.pass.enabled, godRays.enabled, mainPass.clear] = was;
+    return;
+  }
   const far = camera.position.lengthSq() > FAR_ORIGIN * FAR_ORIGIN;
   if (far) scene.position.copy(camera.position).negate();
   composer.render();
@@ -173,7 +192,6 @@ const planetMap = world.planetMap = new PlanetMap(scene, space, world);
 // Общее событие «удар/взрыв в точке»: разлетаются машины, люди, ломаются фонари
 world.impact = (point, radius, force, source) => {
   traffic.impulse(point, radius, force, source);
-  parked?.impulse(point, radius, force);
   people.impulse(point, radius, force);
   props.impulse(point, radius, force);
   trees.impulse(point, radius, force);
@@ -191,15 +209,11 @@ const props = world.props = new Props(scene, world, city.gasSpots);
 const trees = world.trees = new Trees(scene, world);
 const street = world.street = new StreetLife(scene, world);
 const air = world.air = new AirLife(scene, world);
-// Пляж, пирс и Райский остров — только у приморского города; в степной столице их нет
-const coast = MAP === 'coast';
-const beach = world.beach = coast ? new Beach(scene, world) : null;
-const island = world.island = coast ? new Island(scene, world) : null;
+const beach = world.beach = new Beach(scene, world);
+const island = world.island = new Island(scene, world);
 const axis = world.axis = new Axis(scene, world);
 const asteroid = world.asteroid = new Asteroid(scene, world);
-const pier = world.pier = coast ? new Pier(scene, world) : null;
-// Припаркованные машины у проспектов и во дворах — только в Сарыдале
-const parked = world.parked = coast ? null : new ParkedCars(scene, world);
+const pier = world.pier = new Pier(scene, world);
 const nature = world.nature = new Nature(scene, world);
 const animals = world.animals = new Animals(scene, world);
 const waterlife = world.waterlife = new WaterLife(scene, world);
@@ -233,6 +247,8 @@ const radio = world.radio = new Radio(audio, world);
 world.news = (kind, d) => radio.event(kind, d);
 // Сцены на улицах: погоня, авария с огнём, котёнок на дереве, уличный музыкант
 const scenes = world.scenes = new Scenes(scene, world);
+// Режим «Сюжет»: главы, сцены, музыка (src/story)
+const campaign = new Campaign(scene, world, { player, camRig, camera, hud, env, bokeh, renderer, composer });
 
 city.onDestroyed = () => {
   // Пока десант громит город во Вторжении, счётчика нет: это фильм
@@ -269,17 +285,17 @@ player.model.ready.then(() => {
   $('modes').style.visibility = '';
 });
 
-// Главное меню: выбор режима. Симулятор и битва с боссом; сюжет — в разработке.
+// Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
-let mode = null;            // 'sim' | 'boss' | 'invasion' (потом — 'story')
-// Экран: main — выбор режима, pause — пауза, end — итог битвы
+let mode = null;            // 'sim' | 'boss' | 'invasion' | 'story'
+// Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы
 const showMenu = (which) => {
   $('modes').classList.toggle('hidden', which !== 'main');
-  $('cities').classList.toggle('hidden', which !== 'cities');
-  $('go-btns').classList.toggle('hidden', which !== 'go');
+  $('story-menu').classList.toggle('hidden', which !== 'story');
   $('pause-btns').classList.toggle('hidden', which !== 'pause');
   $('battle-end').classList.toggle('hidden', which !== 'end');
-  if (which !== 'main') $('story-note').classList.add('hidden');
+  $('story-confirm').classList.add('hidden');
+  if (which === 'story') fillStoryMenu();
 };
 showMenu('main');
 function startPlaying() {
@@ -287,14 +303,16 @@ function startPlaying() {
   kbm.requestLock();
 }
 // Битва всегда начинается в целом городе; из битвы в симулятор — тоже с чистого листа
-function enterMode(m) {
+function enterMode(m, storyAt = {}) {
   if (battle.active) battle.stop();
   if (invasion.active) invasion.stop();
-  // Саундтрек боя из music/ — только во Вторжении; в Симуляторе и Битве — своя музыка игры
+  if (campaign.active) campaign.stop();
+  // Саундтрек боя из music/ — только во Вторжении; в Сюжете — своя музыка сюжета (src/story/score.js)
   audio.allowMusic(m === 'invasion');
   if (m === 'boss') { resetWorld(true); battle.start(); }
   else if (m === 'invasion') { resetWorld(true); invasion.start(); }
-  else if (mode === 'boss' || mode === 'invasion') resetWorld(true);
+  else if (m === 'story') { resetWorld(true); campaign.start(storyAt); }
+  else if (mode === 'boss' || mode === 'invasion' || mode === 'story') resetWorld(true);
   mode = m;
   setCosmos(m !== 'boss');
   kbm.spinF = m === 'invasion';
@@ -308,6 +326,8 @@ function setCosmos(on) {
   blackHole.off = whiteHole.off = !on;
   // Во Вторжении дыра появляется, только когда флот Ксаррона уходит через неё (invasion.openHole)
   if (on && invasion.active && invasion.hideHole) blackHole.off = true;
+  // В Сюжете дыры нет до Вторжения: его глава поставит флаг hole (campaign.flag('hole', true)) и покажет её сама
+  if (on && mode === 'story' && !campaign.flag('hole')) blackHole.off = true;
   galaxy.off = !on;
   kbm.tabOK = on;
   // Герой был у Ксаррона, в межгалактике или падал в дыру — домой, к городу
@@ -333,34 +353,46 @@ function warmWorld() {
   } catch { /* без прогрева шейдер соберётся при первом показе, как раньше */ }
   renderer.setRenderTarget(rt);
 }
-function startMode(m) {
-  enterMode(m);
+function startMode(m, storyAt) {
+  enterMode(m, storyAt);
   warmWorld();
   wormhole.newGame();   // новая игра: коллапса нет, земные врата закрыты, пока не прилетишь через них с Ксаррона
   startPlaying();
 }
-// Симулятор: сначала выбор города. Другой город — перезагрузка страницы с ?city=… (весь мир
-// строится заново), после загрузки — кнопка «Начать». Битва и Вторжение — только в приморском городе
-const CITY_NAMES = { coast: 'Приморский город', steppe: 'Сарыдала' };
-const MODE_NAMES = { sim: 'Симулятор', boss: 'Битва', invasion: 'Вторжение' };
-const reloadTo = (city, m) => { location.href = location.pathname + '?' + (city === 'steppe' ? 'city=steppe&' : '') + 'go=' + m; };
-document.querySelector(`#cities .city[data-city="${MAP}"]`)?.classList.add('current');
-$('mode-sim').addEventListener('click', () => showMenu('cities'));
-for (const btn of document.querySelectorAll('#cities .city')) {
-  btn.addEventListener('click', () => (btn.dataset.city === MAP ? startMode('sim') : reloadTo(btn.dataset.city, 'sim')));
+$('mode-sim').addEventListener('click', () => startMode('sim'));
+$('mode-boss').addEventListener('click', () => startMode('boss'));
+$('mode-invasion').addEventListener('click', () => startMode('invasion'));
+$('mode-story').addEventListener('click', () => showMenu('story'));
+// Меню сюжета: «Продолжить» — с сохранения, «Новая игра» — с пролога (с подтверждением, если есть прогресс),
+// главы — пролог, пройденные и текущая, остальные закрыты
+function fillStoryMenu() {
+  campaign.preload();
+  const save = campaign.hasSave ? campaign.save : null;
+  const at = save ? Math.min(save.chapter, CHAPTERS.length - 1) : 0;
+  $('story-continue').disabled = !save;
+  $('story-continue-sub').textContent = save ? (campaign.finished ? 'сюжет пройден' : `${CHAPTERS[at].act} · ${CHAPTERS[at].title}`) : 'сохранения нет';
+  const list = $('story-chapters');
+  list.textContent = '';
+  for (const c of CHAPTERS) {
+    const open = c.n === 0 || (!!save && (save.done.includes(c.n) || c.n === at));
+    const b = document.createElement('button');
+    b.className = 'story-ch' + (save && c.n === at && !campaign.finished ? ' now' : '') + (c.run ? '' : ' wip');
+    b.disabled = !open;
+    b.innerHTML = '<div class="n"></div><div class="t"></div>';
+    b.querySelector('.n').textContent = c.n === 0 ? 'ПРОЛОГ' : c.n === CHAPTERS.length - 1 ? 'ЭПИЛОГ' : 'ГЛАВА ' + c.n;
+    b.querySelector('.t').textContent = c.title;
+    if (open) b.addEventListener('click', () => startMode('story', { n: c.n }));
+    list.appendChild(b);
+  }
 }
-$('cities-back').addEventListener('click', () => showMenu('main'));
-$('mode-boss').addEventListener('click', () => (MAP === 'coast' ? startMode('boss') : reloadTo('coast', 'boss')));
-$('mode-invasion').addEventListener('click', () => (MAP === 'coast' ? startMode('invasion') : reloadTo('coast', 'invasion')));
-const goMode = new URLSearchParams(location.search).get('go');
-if (MODE_NAMES[goMode]) {
-  history.replaceState(null, '', location.pathname + (MAP === 'steppe' ? '?city=steppe' : ''));
-  $('go-title').textContent = `${CITY_NAMES[MAP]} · ${MODE_NAMES[goMode]}`;
-  showMenu('go');
-  $('go-btn').addEventListener('click', () => { showMenu('main'); startMode(goMode); });
-  $('go-menu').addEventListener('click', () => showMenu('main'));
-}
-$('mode-story').addEventListener('click', () => { $('story-note').classList.remove('hidden'); });
+$('story-continue').addEventListener('click', () => startMode('story', {}));
+$('story-new').addEventListener('click', () => {
+  if (campaign.hasSave) $('story-confirm').classList.remove('hidden');
+  else startMode('story', { fresh: true });
+});
+$('story-confirm-yes').addEventListener('click', () => startMode('story', { fresh: true }));
+$('story-confirm-no').addEventListener('click', () => $('story-confirm').classList.add('hidden'));
+$('story-back').addEventListener('click', () => showMenu('main'));
 playBtn.addEventListener('click', startPlaying);
 $('end-retry').addEventListener('click', () => startMode(mode));
 $('end-menu').addEventListener('click', () => { enterMode('sim'); mode = null; showMenu('main'); });
@@ -382,6 +414,8 @@ battle.onEnd = invasion.onEnd = (win, title, sub) => {
   showMenu('end');
 };
 $('menu-btn').addEventListener('click', () => {
+  // Из сюжета в меню: глава останавливается, прогресс уже сохранён
+  if (mode === 'story') { enterMode('sim'); mode = null; }
   showMenu('main');
   // В меню — без фоторежима и замедления
   if (photo.on) setPhoto(false);
@@ -607,6 +641,7 @@ window.addEventListener('keydown', (e) => {
   }
   // Своей фоновой музыки у игры нет: N — только тема боя во Вторжении
   if (e.code === 'KeyN' && !paused && invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
+  if (e.code === 'KeyN' && !paused && mode === 'story') hud.toast(campaign.score.toggle() ? 'МУЗЫКА СЮЖЕТА: ВКЛ' : 'МУЗЫКА СЮЖЕТА: ВЫКЛ');
   if (e.code === 'KeyI' && !paused && mode === 'sim') hud.toast(radio.cycle());
   // Перемотка Вторжения для проверки комбо: сразу бой с генералом
   if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
@@ -626,7 +661,6 @@ function resetWorld(quiet = false) {
   invasion.combo?.clearScars();
   fire.clear();
   traffic.clear();
-  parked?.reset();
   people.clear();
   animals.clear();
   props.reset();
@@ -691,7 +725,7 @@ function step(dt, active) {
       audio.setMuffle?.(slow.on ? 1 : 0);
       slowBadge.classList.toggle('show', slow.on);
     }
-    if (input.reset && mode !== 'boss' && mode !== 'invasion') resetWorld();
+    if (input.reset && mode !== 'boss' && mode !== 'invasion' && campaign.resetOK) resetWorld();
     if (input.toggleHelp) hud.toggleHelp();
     if (input.toggleView) {
       camRig.first = !camRig.first;
@@ -710,6 +744,8 @@ function step(dt, active) {
     if (player.slowmo > 0) { player.slowmo -= dt; gdt *= 0.25; }
     // Вторжение само замедляет время: окно серии, уклонение, финальный удар
     if (invasion.active) gdt *= invasion.timeScale;
+    // Сцены сюжета тоже замедляют мир (выстрел, кадры-«картины»); реплики и музыка живут в своём темпе
+    if (mode === 'story') gdt *= campaign.timeScale;
     // Замедление: мир медленнее, герой в своём темпе
     slow.k += ((slow.on ? 0.25 : 1) - slow.k) * Math.min(1, dt * 6);
     const pdt = gdt;
@@ -727,13 +763,13 @@ function step(dt, active) {
     galaxy.postTick(dt, player, input);
     if (mode === 'boss') battle.update(gdt, dt);
     if (mode === 'invasion') invasion.update(gdt, dt, input);
+    if (mode === 'story') campaign.update(gdt, dt, input);
     // Астероид — только в Симуляторе и только у Земли
     asteroid.update({ dt: gdt, player, camera, active: mode === 'sim' && regionAt(player.pos) === 'sol' && !planetMap.active });
     city.update(gdt);
     debris.update(gdt);
     glass.update(gdt);
     traffic.update(gdt, player.pos);
-    parked?.update(camera.position);
     people.update(gdt, player);
     scenes.update(gdt, player, mode === 'sim' && regionAt(player.pos) === 'sol' && !planetMap.active);
     animals.update(gdt, player);
@@ -807,11 +843,14 @@ function step(dt, active) {
   if (invasion.active) invasion.fx.applyGrade(grade);
   // Свечение: мягче днём, сильнее на закате и ночью — огни города «дышат»
   bloom.strength = 0.26 + env.night * 0.26;
+  // Цвет кадра сцены сюжета — поверх коррекции игры; площадка, фокус, пауза музыки
+  if (mode === 'story') campaign.applyGrade(grade, bloom);
+  campaign.render(paused ? 0 : dt, paused || mode !== 'story', qualityIndex >= 2);
   audio.listener = camera.position;
   // Звуки Земли (город, птицы, сверчки, прибой) — только над земным миром: у Ксаррона, в межгалактике,
   // на картах планет, в космосе вдали от Земли и под ней высота бывает «низкой», и природа включалась там
   const cp = camera.position;
-  const away = regionAt(player.pos) !== 'sol' || planetMap.active || cp.y < -500 || Math.max(Math.abs(cp.x), Math.abs(cp.z)) > WORLD.terrainSize / 2 + 2000;
+  const away = regionAt(player.pos) !== 'sol' || planetMap.active || !!campaign.stageScene || cp.y < -500 || Math.max(Math.abs(cp.x), Math.abs(cp.z)) > WORLD.terrainSize / 2 + 2000;
   // Фон мегаполиса: громче в центре и у земли, тише в пригороде и с высотой, нет в космосе
   {
     const r = Math.max(Math.abs(cp.x), Math.abs(cp.z));
@@ -823,7 +862,7 @@ function step(dt, active) {
   audio.listenerRight = _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
   radio.update(dt, mode === 'sim' && !paused && !photo.on, { player, city, air, planetMap, blackHole, xarron, env, region: regionAt(player.pos) });
   soundscape.update({ dt, player, camera, people, traffic, city, env, paused, away });
-  wild.update({ dt: dt * slow.k, camera, env, world, paused: paused || photo.on, menu: paused, slow: slow.k, away });
+  wild.update({ dt: dt * slow.k, camera, env, world, paused: paused || photo.on, menu: paused, slow: slow.k, away, quiet: mode === 'story' && campaign.active && campaign.scene.on });
   if (paused) air.mute();
   invasion.setPaused(paused || invasion.ended);
   audio.update(player.vel.length(), paused, player.pos.y < 1500 ? env.W.rain : 0, env.altitudeK);
@@ -837,7 +876,7 @@ frame();
 // Для отладки из консоли
 const _look = (d) => { d.normalize(); camRig.yaw = Math.atan2(-d.x, -d.z); camRig.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)); };
 window.game = {
-  scene, camera, renderer, player, city, battle, invasion, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes,
+  scene, camera, renderer, player, city, battle, invasion, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes, campaign,
   // В межгалактику: к галактике по id (снаружи, на расстоянии d её радиусов) или в точку p (координаты галактик), для проверок
   toDeep(id = 'milky', d = 2.5, p = null) {
     const g = galaxy.galaxies.find((x) => x.id === id);
@@ -878,7 +917,8 @@ window.game = {
   // Запуск без захвата мыши (для автотестов)
   unpause() { paused = false; overlay.classList.add('hidden'); hud.show(true); },
   // Начать режим без захвата мыши (для автотестов)
-  mode(m) { enterMode(m); },
+  mode(m, storyAt) { enterMode(m, storyAt); },
+  campaign,
   // Прогнать n кадров симуляции с фиксированным шагом
   sim(n, dt = 1 / 60) { for (let i = 0; i < n; i++) step(dt, true); renderFrame(); },
   // То же без рендера: шаги логики для проверок боя

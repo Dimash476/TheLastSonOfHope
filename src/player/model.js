@@ -490,7 +490,7 @@ export class HeroModel {
     loadSkinnedHero('assets/models/hero/scene.gltf', { height: 1.88, chestScale: 1.1 }).then((sk) => {
       const body = sk.meshes.find((m) => m.geometry.attributes.position.count > 5000);
       const eyes = sk.meshes.filter((m) => m !== body);
-      sculptBody(sk, body, eyes);
+      sculptBody(sk, body, eyes, true);
       for (const m of eyes) m.material = createEyeMaterial(m);
       this.eyeMats = eyes.map((m) => m.material);
       body.material = createSuitMaterial(sk, body, eyes);
@@ -1054,7 +1054,8 @@ export const BUMP_GLSL = `
 // атлетичная фигура (плечи, грудь, спина V-силуэтом, руки, ноги, узкая талия) и мужественное
 // лицо (широкая чёткая челюсть, квадратный подбородок, скулы, надбровные дуги).
 // Смещения — вдоль нормалей и «раздвиганием» по X; всё плавно затухает (без швов и складок).
-export function sculptBody(sk, body, eyes) {
+// hero — лицо героя: тоньше и правильнее (Ксарг и жители Тарвэна лепятся без него)
+export function sculptBody(sk, body, eyes, hero = false) {
   const g = body.geometry, P = g.attributes.position, N = g.attributes.normal;
   g.computeBoundingBox();
   const u = (g.boundingBox.max.y - g.boundingBox.min.y) / 1.88;
@@ -1111,7 +1112,13 @@ export function sculptBody(sk, body, eyes) {
       const hx = p.x - head.x, ax = Math.abs(hx), fz = THREE.MathUtils.smoothstep(p.z, head.z - 0.02, head.z + 0.05);
       // Челюсть шире и чётче: раздвигаем нижнюю треть лица
       const jaw = gauss(p.y - (eyeY - 0.105), 0.026) * fz;
-      sx += 0.05 * jaw;
+      sx += (hero ? 0.03 : 0.05) * jaw;
+      if (hero) {
+        // Середина лица уже (под скулами), переносица прямая, нос чуть тоньше
+        sx -= 0.035 * gauss(p.y - (eyeY - 0.055), 0.03) * fz;
+        dz += 0.0022 * gauss(p.y - (eyeY - 0.008), 0.016) * gauss(ax, 0.008) * fz;
+        sx -= 0.06 * gauss(p.y - (eyeY - 0.04), 0.022) * gauss(ax, 0.016) * fz;
+      }
       // Квадратный подбородок: вперёд, чуть вниз и шире
       const chin = gauss(p.y - (eyeY - 0.13), 0.018) * gauss(ax, 0.03) * fz;
       dz += 0.006 * chin; dy -= 0.002 * chin; sx += 0.04 * chin;
@@ -1277,33 +1284,37 @@ function createSuitMaterial(sk, mesh, eyes) {
           // Брови: дуга над глазом, чуть приподнята к внешнему краю
           float ex = abs(uEye.x - uHead.x);
           float dx = abs(p.x - uHead.x) - ex;
-          float browY = uEye.y + 0.025 + 0.003 * (1.0 - (dx / 0.026) * (dx / 0.026)) - dx * 0.03;
-          float bw = mix(0.0056, 0.003, clamp(dx / 0.022 * 0.5 + 0.5, 0.0, 1.0));
-          float brow = zoneSkin * step(uEye.z - 0.02, p.z) * (1.0 - smoothstep(0.019, 0.024, abs(dx + 0.002)))
-                       * (1.0 - smoothstep(bw * 0.7, bw, abs(p.y - browY)));
-          zoneHair = max(zoneHair, brow * 0.9);
+          float browY = uEye.y + 0.024 + 0.0045 * (1.0 - (dx / 0.024) * (dx / 0.024)) - dx * 0.05;
+          float bw = mix(0.0042, 0.0018, clamp(dx / 0.022 * 0.5 + 0.5, 0.0, 1.0));
+          float brow = zoneSkin * step(uEye.z - 0.02, p.z) * (1.0 - smoothstep(0.016, 0.022, abs(dx + 0.002)))
+                       * (1.0 - smoothstep(bw * 0.45, bw, abs(p.y - browY)));
+          brow *= 0.75 + 0.25 * fract(sin(p.x * 3100.0 + p.y * 1700.0) * 43758.5);
+          zoneHair = max(zoneHair, brow * 0.85);
           // Лёгкий румянец на щеках и губах
-          float cheek = zoneSkin * smoothstep(0.03, 0.0, abs(p.y - (uEye.y - 0.035))) * smoothstep(0.02, 0.05, abs(p.x - uHead.x));
-          vec3 skinC = mix(skin, skin * vec3(1.1, 0.88, 0.86), cheek * 0.6);
+          // (пятном на скуле, а не полосой через всё лицо)
+          float cheek = zoneSkin * exp(-pow((p.y - (uEye.y - 0.032)) / 0.02, 2.0)) * exp(-pow((abs(p.x - uHead.x) - 0.048) / 0.02, 2.0));
+          vec3 skinC = mix(skin, skin * vec3(1.08, 0.9, 0.87), cheek * 0.45);
           // Нос и уши чуть розовее, губы — темнее и теплее
           float fdx = abs(p.x - uHead.x);
           float nose = zoneSkin * smoothstep(0.012, 0.0, fdx) * smoothstep(0.03, 0.0, abs(p.y - (uEye.y - 0.035))) * step(uEye.z, p.z);
           skinC = mix(skinC, skin * vec3(1.12, 0.86, 0.84), nose * 0.5);
           float lips = zoneSkin * smoothstep(0.026, 0.016, fdx) * smoothstep(0.009, 0.003, abs(p.y - (uEye.y - 0.083))) * step(uEye.z - 0.012, p.z);
-          skinC = mix(skinC, skinC * vec3(0.86, 0.6, 0.58), lips * 0.7);
+          skinC = mix(skinC, skinC * vec3(0.9, 0.68, 0.64), lips * 0.6);
           // Лёгкая тень щетины на челюсти, подбородке и над губой
-          float faceFront = step(uEye.z - 0.05, p.z);
-          float stub = zoneSkin * faceFront * smoothstep(uEye.y - 0.055, uEye.y - 0.085, p.y) * smoothstep(uNeckY + 0.02, uNeckY + 0.07, p.y) * (1.0 - lips);
-          stub = max(stub, zoneSkin * faceFront * smoothstep(0.03, 0.02, fdx) * smoothstep(0.006, 0.0, abs(p.y - (uEye.y - 0.071))));
+          float faceFront = smoothstep(uEye.z - 0.075, uEye.z - 0.035, p.z);
+          float stub = zoneSkin * faceFront * smoothstep(uEye.y - 0.06, uEye.y - 0.105, p.y) * smoothstep(uNeckY + 0.02, uNeckY + 0.07, p.y) * (1.0 - lips);
+          stub = max(stub, 0.6 * zoneSkin * faceFront * smoothstep(0.03, 0.02, fdx) * smoothstep(0.006, 0.0, abs(p.y - (uEye.y - 0.071))));
           float stubN = fract(sin(dot(floor(p * 2200.0), vec3(12.9, 78.2, 37.7))) * 43758.5);
-          skinC = mix(skinC, skinC * vec3(0.66, 0.66, 0.72), stub * (0.48 + 0.28 * stubN));
+          skinC = mix(skinC, skinC * vec3(0.72, 0.71, 0.76), stub * (0.26 + 0.18 * stubN));
           // Объём лица: тени глазниц, под скулами, под челюстью, у крыльев носа; линия губ
-          float sockets = zoneSkin * faceFront * exp(-pow((p.y - (uEye.y + 0.004)) / 0.016, 2.0)) * exp(-pow((fdx - ex) / 0.024, 2.0));
+          float sockets = zoneSkin * faceFront * exp(-pow((p.y - (uEye.y + 0.007)) / 0.012, 2.0)) * exp(-pow((fdx - ex) / 0.02, 2.0));
           float underCheek = zoneSkin * faceFront * exp(-pow((p.y - (uEye.y - 0.058)) / 0.014, 2.0)) * exp(-pow((fdx - 0.05) / 0.014, 2.0));
-          float underJaw = zoneSkin * smoothstep(-0.15, -0.65, nb.y) * step(p.y, uEye.y - 0.05);
+          // под челюстью — только ниже рта (ступенькой на уровне носа через щёки шла резкая черта)
+          float underJaw = zoneSkin * smoothstep(-0.15, -0.65, nb.y) * smoothstep(uEye.y - 0.085, uEye.y - 0.115, p.y);
           float nostril = zoneSkin * exp(-pow((p.y - (uEye.y - 0.055)) / 0.006, 2.0)) * exp(-pow((fdx - 0.014) / 0.006, 2.0)) * step(uEye.z - 0.01, p.z);
           float mouthLine = zoneSkin * exp(-pow((p.y - (uEye.y - 0.0835)) / 0.0018, 2.0)) * smoothstep(0.024, 0.014, fdx) * step(uEye.z - 0.012, p.z);
-          skinC *= 1.0 - 0.18 * sockets - 0.05 * underCheek - 0.3 * underJaw - 0.35 * nostril - 0.35 * mouthLine;
+          float lid = zoneSkin * faceFront * exp(-pow((p.y - (uEye.y + 0.009)) / 0.0026, 2.0)) * exp(-pow((fdx - ex) / 0.017, 2.0));
+          skinC *= 1.0 - 0.2 * sockets - 0.05 * underCheek - 0.3 * underJaw - 0.35 * nostril - 0.3 * mouthLine - 0.4 * lid;
 
           col = mix(col, red * (1.0 + grain * 0.12), zoneRed);
           col = mix(col, gold, zoneGold);
@@ -1502,10 +1513,11 @@ export function makeBootGeometry(L, W) {
 
 // Глаза: белок, серо-голубая радужка с тёмным ободком и лучиками, зрачок, влажный блеск
 export function createEyeMaterial(mesh, irisIn = 'vec3(0.2, 0.32, 0.42)', irisOut = 'vec3(0.34, 0.44, 0.5)') {
-  // Радужка и зрачок — по расстоянию от оси взгляда каждого глаза (центры из габаритов меша)
+  // Радужка и зрачок — по расстоянию от оси взгляда каждого глаза (центры из габаритов меша).
+  // Оба глаза — один меш: центр глаза — на радиус внутрь от края (не четверть ширины: так зрачки сходились к носу)
   mesh.geometry.computeBoundingBox();
   const bb = mesh.geometry.boundingBox;
-  const R = (bb.max.y - bb.min.y) / 2, cx = (bb.max.x - bb.min.x) / 4, cy = (bb.max.y + bb.min.y) / 2;
+  const R = (bb.max.y - bb.min.y) / 2, cx = (bb.max.x - bb.min.x) / 2 - R, cy = (bb.max.y + bb.min.y) / 2;
   const cz = bb.max.z - R, f = (v) => v.toFixed(5);
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.18, envMapIntensity: 0.4 });
   mat.customProgramCacheKey = () => 'eye-' + irisIn + irisOut;

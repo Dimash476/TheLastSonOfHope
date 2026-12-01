@@ -7,11 +7,12 @@ The game is written in Three.js with the help of Claude Code. The camera control
 
 A 3D simulator inspired by the film adaptation Man of Steel / The Last Son of Krypton. (A fan project, not affiliated with DC Comics or Warner Bros.)
 
-The game has three main modes:
+The game has four main modes:
 
 - **Simulator** — free play with no rules or objectives.
 - **Battle** — a fight against the Colossus, a stone giant with magma inside.
-- **Story** — in development.
+- **Invasion** — General Xarg and his army from the planet Xarron attack the city.
+- **Story** — a cinematic campaign; the prologue "The Night Before the Oath" is playable, the following chapters are in development.
 
 # Controls
 - **Keyboard and mouse** - standard PC controls. Instructions are built into the game.
@@ -68,7 +69,7 @@ Without these files, all sounds and music are synthesized by the game code.
 | [websockets](https://github.com/python-websockets/websockets) | Aymeric Augustin and contributors | [BSD-3-Clause](https://github.com/python-websockets/websockets/blob/main/LICENSE) | Communication between the script and the game; installed via pip |
 
 Character model: This work is based on "Free Rigged Male Basemesh" (https://sketchfab.com/3d-models/free-rigged-male-basemesh-b8de3373addd4decac40400ee96c62e0) by Filip (https://sketchfab.com/filip.hans.nyberg) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/).
-Changes: a suit (shader), a cape and procedural animations were added; the original geometry was not modified.
+Changes: a suit (shader), a cape and procedural animations were added; the body and face shape are adjusted procedurally in code when the model loads (the original files are not modified).
 
 ## Rights
 
