@@ -133,6 +133,8 @@ export class Campaign {
     }
     if (c.boostPowers === false) input.laserBoost = input.breathBoost = false;
     if (c.combos === false) input.combo = 0;
+    // Глава сама ловит нажатия до героя (глава 2: R по люльке мойщиков)
+    this.chapter?.run?.preUpdate?.(this, input);
   }
 
   stopChapter() {

@@ -250,6 +250,8 @@ world.news = (kind, d) => radio.event(kind, d);
 const scenes = world.scenes = new Scenes(scene, world);
 // Режим «Сюжет»: главы, сцены, музыка (src/story)
 const campaign = new Campaign(scene, world, { player, camRig, camera, hud, env, bokeh, renderer, composer });
+// Жизнь города «как в ГТА» (сцены на улицах, радио на I): в Симуляторе и в свободном времени Сюжета после главы 2
+const townLife = () => mode === 'sim' || (mode === 'story' && campaign.free && campaign.save.done.includes(2));
 
 city.onDestroyed = () => {
   // Пока десант громит город во Вторжении, счётчика нет: это фильм
@@ -663,7 +665,7 @@ window.addEventListener('keydown', (e) => {
   // Своей фоновой музыки у игры нет: N — только тема боя во Вторжении
   if (e.code === 'KeyN' && !paused && invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
   if (e.code === 'KeyN' && !paused && mode === 'story') hud.toast(campaign.score.toggle() ? 'МУЗЫКА СЮЖЕТА: ВКЛ' : 'МУЗЫКА СЮЖЕТА: ВЫКЛ');
-  if (e.code === 'KeyI' && !paused && mode === 'sim') hud.toast(radio.cycle());
+  if (e.code === 'KeyI' && !paused && townLife()) hud.toast(radio.cycle());
   // Перемотка Вторжения для проверки комбо: сразу бой с генералом
   if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
   if (e.code === 'KeyG' && !paused) { qualityIndex = (qualityIndex + 1) % QUALITY.length; hud.toast(applyQuality(qualityIndex)); }
@@ -794,7 +796,7 @@ function step(dt, active) {
     glass.update(gdt);
     traffic.update(gdt, player.pos);
     people.update(gdt, player);
-    scenes.update(gdt, player, mode === 'sim' && regionAt(player.pos) === 'sol' && !planetMap.active);
+    scenes.update(gdt, player, townLife() && regionAt(player.pos) === 'sol' && !planetMap.active);
     animals.update(gdt, player);
     waterlife.update(gdt, player, camera.position);
     critters.update(gdt, player, camera.position, env.night);
@@ -883,7 +885,7 @@ function step(dt, active) {
     audio.setAmbience(Math.max(inCity, inSuburb * 0.45) * low, inSuburb * low, env.night, env.W.rain);
   }
   audio.listenerRight = _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
-  radio.update(dt, mode === 'sim' && !paused && !photo.on, { player, city, air, planetMap, blackHole, xarron, env, region: regionAt(player.pos) });
+  radio.update(dt, townLife() && !paused && !photo.on, { player, city, air, planetMap, blackHole, xarron, env, region: regionAt(player.pos) });
   soundscape.update({ dt, player, camera, people, traffic, city, env, paused, away });
   wild.update({ dt: dt * slow.k, camera, env, world, paused: paused || photo.on, menu: paused, slow: slow.k, away, quiet: mode === 'story' && campaign.active && campaign.scene.on });
   if (paused) air.mute();
