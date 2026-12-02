@@ -8,7 +8,8 @@
 export const CHAPTERS = [
   { n: 0, act: 'ПРОЛОГ', title: 'Ночь перед присягой', where: 'Ксаррон и Земля, двадцать лет назад', next: 'auto',
     cues: ['pro-herald', 'pro-velkar'], run: () => import('./ch0.js') },
-  { n: 1, act: 'АКТ I · ЗЕМЛЯ', title: 'Падение', where: 'Город у моря, наши дни', next: 'auto' },
+  { n: 1, act: 'АКТ I · ЗЕМЛЯ', title: 'Падение', where: 'Город у моря, наши дни', next: 'auto',
+    cues: ['c1-isle', 'c1-plane'], run: () => import('./ch1.js') },
   { n: 2, act: 'АКТ I · ЗЕМЛЯ', title: 'Надежда', where: 'Город у моря' },
   { n: 3, act: 'АКТ I · ЗЕМЛЯ', title: 'Выше неба', where: 'Орбита и Луна' },
   { n: 4, act: 'АКТ I · ЗЕМЛЯ', title: 'Колосс', where: 'Горы на северо-западе' },

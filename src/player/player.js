@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { PLAYER as P, MACH, WORLD, SPACE } from '../config.js';
-import { newReel, tickReel, HeroModel } from './model.js';
+import { newReel, tickReel, HeroModel, SKINS } from './model.js';
 import { clamp, damp, lerp, smoothstep } from '../utils.js';
 import { EyeLaser } from './laser.js';
 import { FrostBreath } from './breath.js';
@@ -86,6 +86,8 @@ export class Player {
     this.stepIdx = 0;
     this.driven = null;  // функция (dt, input, camDir): телом управляет режим, а не игрок (серия ударов, сцены)
     this.lockDir = null; // направление на цель: корпус и удар идут туда, а не за камерой
+    this.wardrobe = 'suit';   // облик, выбранный в меню паузы (setSkin)
+    this.noCape = false;
 
     this.anim = { stand: 1, hover: 0, fly: 0, slam: 0, run: 0, runPhase: 0, sprint: 0, punch: null, charge: 0, bob: 0, lift: 0 };
     this.spawn();
@@ -117,6 +119,13 @@ export class Player {
 
   get speed() { return this.vel.length(); }
   get center() { return _v2.copy(this.pos).addScaledVector(UP, 1.0); }
+
+  // Облик (model.SKINS): у спасателя плаща нет. wardrobe — что выбрал игрок в меню паузы
+  // (сцены сюжета ставят свой облик и после главы возвращают его)
+  setSkin(name) {
+    this.model.setSkin(name);
+    this.noCape = !!SKINS[this.model.skin].noCape;
+  }
 
   update(dt, input, cam) {
     const W = this.world;
@@ -466,6 +475,8 @@ export class Player {
       const g = new THREE.Vector3(0, -14, 0).applyQuaternion(inv);
       const sp = this.vel.length();
       const wind = sp > 0.5 ? this.vel.clone().multiplyScalar(-Math.min(75, sp * 0.8) / sp).applyQuaternion(inv) : new THREE.Vector3();
+      // Ветер сцены (сюжет: плащ на галерее маяка), в мировых осях
+      if (this.capeWind) wind.add(this.capeWind.clone().applyQuaternion(inv));
       // Инерция: при торможении и разгоне ткань «отстаёт». Сила меньше гравитации —
       // плащ подаётся вперёд, но не перелетает через голову
       if (this.prevVel && dt > 1e-4) {

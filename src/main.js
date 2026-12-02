@@ -15,6 +15,7 @@ import { Debris } from './world/debris.js';
 import { Particles } from './fx/particles.js';
 import { Effects } from './fx/effects.js';
 import { Player } from './player/player.js';
+import { SKINS } from './player/model.js';
 import { ThirdPersonCamera } from './camera.js';
 import { GameAudio } from './audio.js';
 import { HUD } from './hud.js';
@@ -293,11 +294,31 @@ const showMenu = (which) => {
   $('modes').classList.toggle('hidden', which !== 'main');
   $('story-menu').classList.toggle('hidden', which !== 'story');
   $('pause-btns').classList.toggle('hidden', which !== 'pause');
+  $('wardrobe').classList.toggle('hidden', which !== 'pause');
+  if (which === 'pause') fillWardrobe();
   $('battle-end').classList.toggle('hidden', which !== 'end');
   $('story-confirm').classList.add('hidden');
   if (which === 'story') fillStoryMenu();
 };
 showMenu('main');
+// Облик героя (костюм, форма спасателя, тёмная форма Ксаррона) — на паузе, во всех режимах; помнится в браузере.
+// Пока идёт глава сюжета, облик держит она (у сцены свой костюм), выбранный наденется после главы
+const SKIN_KEY = 'tlsoh.skin';
+try { const s = localStorage.getItem(SKIN_KEY); if (SKINS[s]) player.wardrobe = s; } catch { /* без памяти — костюм */ }
+player.setSkin(player.wardrobe);
+const skinHeld = () => mode === 'story' && !!campaign.chapter?.run && !campaign.free;
+function fillWardrobe() {
+  for (const b of $('wardrobe').querySelectorAll('button')) b.classList.toggle('on', b.dataset.skin === player.wardrobe);
+  $('wardrobe-note').textContent = skinHeld() && player.model.skin !== player.wardrobe ? 'Наденется после главы' : '';
+}
+for (const b of $('wardrobe').querySelectorAll('button')) {
+  b.addEventListener('click', () => {
+    player.wardrobe = b.dataset.skin;
+    try { localStorage.setItem(SKIN_KEY, player.wardrobe); } catch { /* только на эту игру */ }
+    if (!skinHeld()) player.setSkin(player.wardrobe);
+    fillWardrobe();
+  });
+}
 function startPlaying() {
   audio.init();
   kbm.requestLock();
@@ -751,6 +772,8 @@ function step(dt, active) {
     const pdt = gdt;
     gdt *= slow.k;
 
+    // Сюжет до главы 3: только обычный полёт и W+E (глава может закрыть и способности) — до хода героя
+    if (mode === 'story') campaign.preUpdate(input);
     invasion.preUpdate(input, dt);
     // Притяжение дыры — до хода героя: иначе модель встаёт на старое место, а камера уходит вперёд
     blackHole.tick(dt, player, camRig);
@@ -850,7 +873,7 @@ function step(dt, active) {
   // Звуки Земли (город, птицы, сверчки, прибой) — только над земным миром: у Ксаррона, в межгалактике,
   // на картах планет, в космосе вдали от Земли и под ней высота бывает «низкой», и природа включалась там
   const cp = camera.position;
-  const away = regionAt(player.pos) !== 'sol' || planetMap.active || !!campaign.stageScene || cp.y < -500 || Math.max(Math.abs(cp.x), Math.abs(cp.z)) > WORLD.terrainSize / 2 + 2000;
+  const away = regionAt(player.pos) !== 'sol' || planetMap.active || !!campaign.stageScene || (campaign.active && campaign.indoor) || cp.y < -500 || Math.max(Math.abs(cp.x), Math.abs(cp.z)) > WORLD.terrainSize / 2 + 2000;
   // Фон мегаполиса: громче в центре и у земли, тише в пригороде и с высотой, нет в космосе
   {
     const r = Math.max(Math.abs(cp.x), Math.abs(cp.z));

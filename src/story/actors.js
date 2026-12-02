@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Personas } from '../xarron/persona.js';
 import { Kin } from '../boss/kin.js';
+import { HeroModel } from '../player/model.js';
 import { VEIR_LIGHT } from './props.js';
 import { clamp, damp } from '../utils.js';
 
@@ -33,8 +34,16 @@ export const BODIES = {
     iris: IRIS.amber, lips: 0.42, cloth: [0.025, 0.035, 0.075], cloth2: [0.2, 0.12, 0.035], trim: [0.85, 0.62, 0.26], legs: [0.02, 0.028, 0.055],
     boot: [0.025, 0.02, 0.018], glove: [0.47, 0.31, 0.22], sigil: [2.2, 1.55, 0.7], cape: 0x0e1430, capeSheen: [0.55, 0.42, 0.2], capeLen: 1.5,
   },
+  // Сэм ни в чём не похож на Ксарга (чёрный «ёжик», гладкое лицо, латы): рыжевато-русый, с полной бородой,
+  // светлая обветренная кожа, голубые глаза, уже в плечах — обычный человек, не воин. В главе 1 (samOld, ~60) — седой «венчик» и седая борода
   sam: {
-    sex: 'm', height: 1.83, age: 0.42, skin: [0.42, 0.27, 0.19], hair: [0.06, 0.045, 0.03], style: 'crop', hairFront: 0.76, beard: 'short', iris: IRIS.grey,
+    sex: 'm', height: 1.8, age: 0.5, chest: 1.0, skin: [0.52, 0.31, 0.21], hair: [0.15, 0.075, 0.032], brow: [0.11, 0.055, 0.025], style: 'crop', hairFront: 0.8,
+    beard: 'full', beardNeck: false, iris: IRIS.blue,
+    cloth: [0.52, 0.12, 0.025], cloth2: [0.035, 0.035, 0.04], trim: [0.62, 0.62, 0.58], legs: [0.035, 0.045, 0.07], boot: [0.03, 0.025, 0.02], glove: [0.04, 0.035, 0.03],
+  },
+  samOld: {
+    sex: 'm', height: 1.78, age: 1, chest: 1.0, skin: [0.5, 0.3, 0.21], hair: [0.36, 0.35, 0.33], brow: [0.24, 0.22, 0.2], style: 'fringe',
+    beard: 'full', beardNeck: false, iris: IRIS.blue,
     cloth: [0.52, 0.12, 0.025], cloth2: [0.035, 0.035, 0.04], trim: [0.62, 0.62, 0.58], legs: [0.035, 0.045, 0.07], boot: [0.03, 0.025, 0.02], glove: [0.04, 0.035, 0.03],
   },
   derra: {
@@ -158,6 +167,65 @@ export function applyPoses(j, w, t) {
   // Сжатый кулак у бедра (вес — насколько сжат; пальцев у рига нет — работает вся рука)
   k = g('clench');
   if (k > 0.001) { add(j.elR, [-0.35, 0, 0], k); add(j.shR, [0.06, 0, 0.05], k); }
+  // Глава 1. Бинокль у глаз обеими руками
+  k = g('binoc');
+  if (k > 0.001) { mix(j.shR, [-1.85, 0.55, 0.2], k); mix(j.elR, [-2.25, 0, 0], k); mix(j.shL, [-1.85, -0.55, -0.2], k); mix(j.elL, [-2.25, 0, 0], k); }
+  // Кивок: голова вниз (вес 0 → 1 → 0 — сам кивок)
+  k = g('nod');
+  if (k > 0.001) { add(j.neck, [0.34, 0, 0], k); add(j.chest, [0.04, 0, 0], k); }
+  // Правая рука вперёд и вверх — схватить край
+  k = g('grab');
+  if (k > 0.001) { mix(j.shR, [-2.3, 0.05, -0.12], k); mix(j.elR, [-0.15, 0, 0], k); add(j.spine, [-0.08, 0, 0], k); }
+  // Глава 1. Пальцы на звезде манекена: рука вперёд и чуть вверх, локоть мягкий
+  k = g('touch');
+  if (k > 0.001) { mix(j.shR, [-1.15, 0.45, -0.1], k); mix(j.elR, [-1.0, 0, 0], k); add(j.neck, [0.15, 0, 0], k); }
+  // Правая рука вперёд, почти прямая, чуть выше плеча — взять край плаща на плече манекена
+  k = g('grip');
+  if (k > 0.001) { mix(j.shR, [-1.7, 0, -0.05], k); mix(j.elR, [-0.25, 0, 0], k); add(j.neck, [0.1, 0, 0], k); }
+  // Держит над собой раскрытыми ладонями, широко; strain — дрожь всего тела на пределе
+  k = g('hold');
+  if (k > 0.001) {
+    mix(j.shL, [-2.8, 0, 0.5], k); mix(j.elL, [-0.35, 0, 0], k);
+    mix(j.shR, [-2.8, 0, -0.5], k); mix(j.elR, [-0.35, 0, 0], k);
+    add(j.spine, [-0.1, 0, 0], k); add(j.neck, [-0.42, 0, 0], k);
+    const s = g('strain') * k;
+    if (s > 0.001) {
+      add(j.chest, [Math.sin(t * 37) * 0.02, 0, Math.sin(t * 29) * 0.015], s);
+      add(j.shL, [Math.sin(t * 41) * 0.03, 0, 0], s); add(j.shR, [Math.sin(t * 43 + 1) * 0.03, 0, 0], s);
+      add(j.knL, [0.25, 0, 0], s); add(j.knR, [0.2, 0, 0], s);
+    }
+  }
+  // Упирается ладонями вперёд, наклонившись
+  k = g('push');
+  if (k > 0.001) { mix(j.shL, [-1.45, -0.15, 0.1], k); mix(j.elL, [-0.45, 0, 0], k); mix(j.shR, [-1.45, 0.15, -0.1], k); mix(j.elR, [-0.45, 0, 0], k); add(j.spine, [0.25, 0, 0], k); }
+  // Качает головой; смотрит вверх
+  k = g('headshake');
+  if (k > 0.001) add(j.neck, [0, Math.sin(t * 5.5) * 0.28, 0], k);
+  k = g('lookUp');
+  if (k > 0.001) { add(j.neck, [-0.45, 0, 0], k); add(j.spine, [-0.08, 0, 0], k); }
+  // Держится на воде: руки чуть вперёд и в стороны, медленно гребут
+  k = g('tread');
+  if (k > 0.001) {
+    const s = Math.sin(t * 2.1) * 0.14;
+    mix(j.shL, [-0.5 + s, 0, 0.62], k); mix(j.elL, [-0.55, 0, 0], k);
+    mix(j.shR, [-0.5 - s, 0, -0.62], k); mix(j.elR, [-0.55, 0, 0], k);
+  }
+  // Кроль (корпус лежит на воде — его кладёт сцена): руки по очереди гребут под собой и проносятся над водой,
+  // ноги — частая работа, голова на вдохе поворачивается к руке
+  k = g('crawl');
+  if (k > 0.001) {
+    const a = t * 4.6, wrap = (x) => Math.atan2(Math.sin(x), Math.cos(x));
+    // −π — рука вытянута вперёд, через −π/2 гребок под собой, 0 — у бедра, +π/2 — пронос над водой
+    const aL = wrap(a - Math.PI), aR = wrap(a);
+    const rec = (x) => Math.max(0, Math.sin(x));    // пронос: локоть согнут
+    mix(j.shL, [aL, 0, 0.18], k); mix(j.elL, [-0.25 - 0.9 * rec(aL), 0, 0], k);
+    mix(j.shR, [aR, 0, -0.18], k); mix(j.elR, [-0.25 - 0.9 * rec(aR), 0, 0], k);
+    const kick = Math.sin(t * 11) * 0.28;
+    mix(j.hipL, [kick, 0, 0], k); mix(j.hipR, [-kick, 0, 0], k);
+    mix(j.knL, [0.2 + Math.max(0, -kick), 0, 0], k); mix(j.knR, [0.2 + Math.max(0, kick), 0, 0], k);
+    add(j.neck, [-0.35, Math.sin(a) * 0.35, 0], k);
+    add(j.chest, [0, Math.sin(a) * 0.18, 0], k);
+  }
 }
 
 // Плавная смена угла рыскания
@@ -361,6 +429,46 @@ export async function makeCast(root) {
   cast.sam.lantern = makeLantern();
   root.add(cast.sam.lantern);
   return cast;
+}
+
+// ---------------------------------------------------------------- манекен с костюмом
+// Глава 1: та же модель героя (Filip) в костюме, неподвижная. Глаза и волосы спрятаны, голова — гладкая
+// болванка без лица, шея — точёная. Звезду на груди рисует шейдер костюма; где она — chestStar()
+export async function makeMannequin() {
+  const m = new HeroModel();
+  await m.ready;
+  const sk = m.skinned;
+  if (!sk) return null;
+  m.setSkin('suit');
+  const body = sk.meshes.find((o) => o.geometry.attributes.position.count > 5000);
+  sk.scene.traverse((o) => { if (o.isSkinnedMesh && o !== body) o.visible = false; });
+  const dummy = new THREE.MeshStandardMaterial({ color: 0x6e675f, roughness: 0.5 });
+  const H = sk.byName.Head.bindPos, N = sk.byName.Neck.bindPos;
+  sk.attach('Head', new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24).scale(0.1, 0.14, 0.13), dummy), H.clone().add(_a.set(0, 0.08, 0.035)));
+  sk.attach('Neck', new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.076, 0.16, 20), dummy), N.clone().add(_a.set(0, 0.05, 0.01)));
+  const group = new THREE.Group();
+  group.add(m.group);
+  group.visible = false;
+  const anim = {
+    stand: 1, hover: 0, fly: 0, slam: 0, fall: 0, land: 0, pet: 0, brake: 0, knock: 0, downed: 0, prop: 0, gait: 0, hs: 0, runPhase: 0,
+    leanF: 0, leanS: 0, dip: 0, idle: 0, fp: 0, look: 1, lookYaw: 0, lookPitch: 0, charge: 0, guard: 0,
+    lift: 0, carry: 0, grip: 0, choke: 0, wave: 0, throwT: -1, reel: null, blow: null, punch: null, bob: 0,
+  };
+  const a = new Actor({ model: m, sk, group, anim, B: { height: 1.88 } });
+  // Встать и замереть: риг и плащ доходят до покоя, дальше манекен не обновляется (не дышит, не качается)
+  a.settle = (p, yaw) => {
+    a.put(p, yaw);
+    a.show(true);
+    a.look = null;
+    for (let i = 0; i < 90; i++) { a.t = 0; a.update(1 / 30); }
+  };
+  // Звезда на груди костюма в мире
+  a.chestStar = (out) => {
+    sk.bone('Spine2').getWorldPosition(out);
+    _c.set(0, 0, 1).applyQuaternion(a.group.quaternion);
+    return out.addScaledVector(_c, 0.125).addScaledVector(UP, 0.07);
+  };
+  return a;
 }
 
 // ---------------------------------------------------------------- Ксарг

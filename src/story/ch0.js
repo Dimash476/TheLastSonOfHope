@@ -238,8 +238,12 @@ export default {
     C.score.play('pro-herald', { fade: 0.05, catchUp: true });
     const t0 = S.t, MH = C.score.marks('pro-herald');
     await this.until(S, t0 + MH.herald);
-    await S.say('ГЛАШАТАЙ СОВЕТА', 'Слушай, Тарвэн. На рассвете дом Вэйр приведёт сына к Кругу клятвы.', 5.4);
-    await S.say('ГЛАШАТАЙ СОВЕТА', 'Ребёнок поклянётся силой служить Ксаррону. И поднимет руку на любого, на кого Ксаррон укажет.', 6.6);
+    // После долгого чёрного глаз ещё не готов: реплики дольше обычного и с паузой между ними (встык их не успевали прочесть)
+    await S.say('ГЛАШАТАЙ СОВЕТА', 'Слушай, Тарвэн. На рассвете дом Вэйр приведёт сына к Кругу клятвы.', 7.5);
+    S.hideSub();
+    await S.wait(1.2);
+    await S.say('ГЛАШАТАЙ СОВЕТА', 'Ребёнок поклянётся силой служить Ксаррону. И поднимет руку на любого, на кого Ксаррон укажет.', 9);
+    S.hideSub();
 
     // --- 1. Ксаррон с орбиты: рамка раскрыта, из-за края планеты встаёт Вэлкар (метка star)
     C.score.play('pro-velkar', { fade: 1.5 });
@@ -1412,7 +1416,8 @@ export default {
     this.lidTo = 0;
     const surf = sfx.surf(), wind = sfx.wind();
     this.loops.push(surf, wind);
-    surf.place(0.7, E.pod); wind.place(0.3);
+    // Прибой тише: под ним терялась музыка берега
+    surf.place(0.35, E.pod); wind.place(0.3);
     // --- 23. Сэм бежит вдоль берега с фонарём: он видел огонь в небе
     const ground = (x, z) => landY(x, z);
     const from = shoreAt(2.5, -7).p, to = E.pod.clone().addScaledVector(E.sea, -1.25).addScaledVector(E.along, -0.4);
@@ -1525,8 +1530,12 @@ export default {
     await S.card('ДВАДЦАТЬ ЛЕТ СПУСТЯ', 'Райский остров', 6);
     await S.fade(true, 2.6);
     this.cleanupWorld();
-    await S.fade(false, 3);
+    // Сразу дальше глава 1 — экран остаётся чёрным, она откроется сама
+    if (!this.toCh1()) await S.fade(false, 3);
   },
+
+  // После пролога сразу пойдёт глава 1 (первый проход, не переигрывание)
+  toCh1() { return (this.C?.save.chapter ?? 9) <= 1; },
 
   // ---------------------------------------------------------------- помощь
   // Кабина снаружи вплотную: сбоку, чуть впереди и выше — в осях корабля; cockpitPush — наезд 0…1.
@@ -1681,6 +1690,7 @@ export default {
   finish(played) {
     const C = this.C;
     if (!C || C.chapter?.run !== this) return;
+    this.ending = true;
     this.cleanup();
     C.score.stop(played ? 4 : 0.5);
     C.complete();
@@ -1756,7 +1766,8 @@ export default {
     if (this.pod) { C.root.add(this.pod.group); this.pod.baby.group.visible = true; this.pod.lidK = 0; }
     if (this.cast?.sam && this.samLantern) { this.cast.sam.lantern = this.samLantern; this.samLantern = null; }
     this.cleanupWorld();
-    document.getElementById('story-fade').classList.remove('on');
+    if (!(this.ending && this.toCh1())) document.getElementById('story-fade').classList.remove('on');
+    this.ending = false;
     if (P.driven === this.hold) P.driven = null;
   },
 

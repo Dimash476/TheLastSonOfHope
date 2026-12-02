@@ -444,6 +444,15 @@ export class StorySFX {
     o.start(t); o.stop(t + 0.35);
   }
 
+  // Засов: железо скребёт по скобам и стукает в упор
+  bolt(k = 1, pos = null) {
+    const A = this.A;
+    if (!this.ctx) return;
+    const out = this.dest(pos);
+    A.noiseBurst({ dur: 0.35, freq: 2600, sweepTo: 1700, type: 'bandpass', q: 4, gain: 0.12 * k, attack: 0.03, dest: out });
+    A.metal(0.22 * k, pos);
+  }
+
   // Связь: щелчок и шипение эфира перед фразой
   radio(k = 1) {
     const A = this.A;
@@ -506,43 +515,21 @@ export class StorySFX {
     A.noiseBurst({ dur: 1.8, freq: 4200, type: 'highpass', gain: 0.18 * k, attack: 0.1, delay: 0.8, dest: out });
   }
 
-  // Тревога над Тарвэном: не земная сирена, а низкий рог Ксаррона в три голоса — гудит толчками,
-  // к концу каждого тон чуть проседает, на каждом толчке звенит металл; эхо над городом
+  // Сирены над Тарвэном: два низких воющих тона, далеко над городом (на Ксарроне можно — это не Земля)
   siren() {
     return this.loop((L, g) => {
       const ctx = this.ctx;
-      // Толчки: прямоугольник 0,7 Гц, сглаженный, — от него громкость, «рот» рога и просадка тона
-      const lfo = ctx.createOscillator(), amp = ctx.createGain(), gate = ctx.createGain();
-      lfo.type = 'square'; lfo.frequency.value = 0.7;
-      amp.gain.value = 0.5;
-      gate.gain.value = 0.5;
-      lfo.connect(this.filt('lowpass', 7)).connect(amp).connect(gate.gain);
-      const mouth = this.filt('lowpass', 380, 4.5), fAmp = ctx.createGain();
-      fAmp.gain.value = 520;
-      amp.connect(fAmp).connect(mouth.frequency);
-      for (const [f, det] of [[73.4, 0], [110, 7], [146.8, -6]]) {
-        const o = ctx.createOscillator(), dAmp = ctx.createGain();
-        o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = det;
-        dAmp.gain.value = 50;
-        amp.connect(dAmp).connect(o.detune);
-        o.connect(mouth);
-        L.srcs.push(o);
+      for (const [f, det] of [[220, 0], [277, 9]]) {
+        const o = ctx.createOscillator(), og = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
+        o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = det; og.gain.value = 0.06;
+        lfo.frequency.value = 0.21 + det * 0.004; lg.gain.value = f * 0.28;
+        lfo.connect(lg).connect(o.frequency);
+        o.connect(this.filt('bandpass', 700, 0.8)).connect(og).connect(g);
+        L.srcs.push(o, lfo);
       }
-      const hg = ctx.createGain();
-      hg.gain.value = 0.15;
-      mouth.connect(gate).connect(hg).connect(g);
-      // Звон: тонкий металлический тон вспыхивает на фронтах толчков и гаснет
-      const bell = ctx.createOscillator(), bell2 = ctx.createOscillator(), bg = ctx.createGain(), bAmp = ctx.createGain();
-      bell.frequency.value = 1244; bell2.frequency.value = 1867; bell2.detune.value = 9;
-      bg.gain.value = 0;
-      bAmp.gain.value = 0.014;
-      lfo.connect(this.filt('highpass', 2.2)).connect(bAmp).connect(bg.gain);
-      bell.connect(bg); bell2.connect(bg);
-      bg.connect(this.filt('bandpass', 1500, 2)).connect(g);
-      L.srcs.push(lfo, bell, bell2);
-      // Эхо над городом: тревога звучит отовсюду
+      // Эхо над городом: сирена звучит отовсюду
       const d = ctx.createDelay(1.5), fb = ctx.createGain();
-      d.delayTime.value = 0.9; fb.gain.value = 0.38;
+      d.delayTime.value = 0.7; fb.gain.value = 0.35;
       g.connect(d).connect(fb).connect(d);
       fb.connect(this.filt('lowpass', 900)).connect(L.lp);
     });
@@ -628,5 +615,152 @@ export class StorySFX {
       n.connect(bp).connect(ng).connect(g);
       L.srcs.push(n, lfo);
     });
+  }
+
+  // ---------------------------------------------------------------- глава 1
+  // Кашель двигателя вдалеке: два-три глухих хлопка с провалом рёва между ними
+  cough(k = 1) {
+    const A = this.A;
+    if (!this.ctx) return;
+    const out = this.bus();
+    for (const [d, a] of [[0, 1], [0.38, 0.7], [0.9, 0.5]]) {
+      A.noiseBurst({ dur: 0.35, freq: 260, sweepTo: 90, gain: 0.45 * k * a, attack: 0.01, brown: true, delay: d, dest: out });
+      A.tone({ dur: 0.3, from: 70, to: 38, gain: 0.3 * k * a, delay: d, dest: out });
+    }
+    A.noiseBurst({ dur: 1.8, freq: 900, sweepTo: 350, type: 'bandpass', q: 0.8, gain: 0.08 * k, attack: 0.4, delay: 0.2, dest: out });
+  }
+
+  // Лайнер на одном двигателе: рёв турбины, вой лопаток, сбивчивый «кашель» второго
+  liner() {
+    return this.loop((L, g) => {
+      const ctx = this.ctx;
+      const n = this.noise(true), bp = this.filt('bandpass', 420, 0.7), ng = ctx.createGain();
+      ng.gain.value = 0.9;
+      n.connect(bp).connect(ng).connect(g);
+      L.srcs.push(n); L.params.push({ node: bp.frequency, base: 420 });
+      for (const [f, a] of [[2650, 0.016], [3980, 0.008]]) {
+        const o = ctx.createOscillator(), og = ctx.createGain();
+        o.frequency.value = f; og.gain.value = a;
+        o.connect(og).connect(g);
+        L.srcs.push(o); L.params.push({ node: o.frequency, base: f });
+      }
+      const o = ctx.createOscillator(), og = ctx.createGain();
+      o.type = 'sawtooth'; o.frequency.value = 58; og.gain.value = 0.12;
+      o.connect(this.filt('lowpass', 220)).connect(og).connect(g);
+      L.srcs.push(o); L.params.push({ node: o.frequency, base: 58 });
+      // Сбой: рёв проседает толчками
+      const lfo = ctx.createOscillator(), lg = ctx.createGain();
+      lfo.type = 'square'; lfo.frequency.value = 0.31; lg.gain.value = 0.25;
+      lfo.connect(this.filt('lowpass', 4)).connect(lg).connect(ng.gain);
+      L.srcs.push(lfo);
+    });
+  }
+
+  // Стон обшивки: низкий металлический вой, медленно ползущий вниз
+  groan(k = 1, pos = null) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const out = this.dest(pos), t = ctx.currentTime;
+    for (const [f0, f1, q] of [[140, 92, 7], [233, 170, 9], [610, 480, 12]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain(), bp = this.filt('bandpass', f0 * 2, q);
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 1.6);
+      bp.frequency.setValueAtTime(f0 * 2, t); bp.frequency.exponentialRampToValueAtTime(f1 * 2, t + 1.6);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16 * k, t + 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.9);
+      o.connect(bp).connect(g).connect(out);
+      o.start(t); o.stop(t + 2);
+    }
+    this.A.noiseBurst({ dur: 1.4, freq: 300, sweepTo: 120, gain: 0.2 * k, attack: 0.2, brown: true, dest: out });
+  }
+
+  // Рвётся металл: треск заклёпок, визг, хлопок
+  tear(k = 1, pos = null) {
+    const A = this.A;
+    if (!this.ctx) return;
+    const out = this.dest(pos);
+    A.metal(0.9 * k, pos);
+    for (let i = 0; i < 26; i++) A.grain(out, i * 0.018 + Math.random() * 0.01, 1400 + Math.random() * 3600, 5, 0.012, 0.3 * k);
+    A.noiseBurst({ dur: 0.6, freq: 3200, sweepTo: 700, type: 'bandpass', q: 2.5, gain: 0.4 * k, attack: 0.005, dest: out });
+    A.noiseBurst({ dur: 0.25, freq: 500, type: 'bandpass', q: 0.8, gain: 0.6 * k, attack: 0.003, delay: 0.45, dest: out });
+  }
+
+  // Брюхо лайнера о воду: долгий тяжёлый удар, шипение и плеск
+  bigSplash(k = 1, pos = null) {
+    const A = this.A;
+    if (!this.ctx) return;
+    const out = this.dest(pos);
+    A.boom(0.9 * k, pos);
+    A.noiseBurst({ dur: 3.2, freq: 1200, sweepTo: 200, gain: 0.8 * k, attack: 0.05, dest: out });
+    A.noiseBurst({ dur: 4, freq: 3500, type: 'highpass', gain: 0.3 * k, attack: 0.4, dest: out });
+    A.tone({ dur: 2.5, from: 60, to: 26, gain: 0.55 * k, dest: out });
+    for (let i = 0; i < 60; i++) A.grain(out, 0.5 + Math.random() * 3.5, 1800 + Math.random() * 4000, 9, 0.02, 0.12 * k);
+  }
+
+  // Шипение остывающего металла в воде
+  steam(k = 1, pos = null) {
+    if (!this.ctx) return;
+    const out = this.dest(pos);
+    this.A.noiseBurst({ dur: 4.5, freq: 4200, type: 'highpass', gain: 0.22 * k, attack: 0.3, dest: out });
+    this.A.noiseBurst({ dur: 3, freq: 1500, sweepTo: 900, type: 'bandpass', q: 0.6, gain: 0.08 * k, attack: 0.5, dest: out });
+  }
+
+  // Толпа на пирсе: гомон, без слов
+  crowd() {
+    return this.loop((L, g) => {
+      const ctx = this.ctx;
+      for (const [f, q, a] of [[520, 1.6, 0.35], [1150, 2, 0.2], [2400, 2.5, 0.06]]) {
+        const n = this.noise(false), bp = this.filt('bandpass', f, q), ng = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
+        ng.gain.value = a;
+        lfo.frequency.value = 0.4 + Math.random() * 0.6; lg.gain.value = a * 0.5;
+        lfo.connect(lg).connect(ng.gain);
+        n.connect(bp).connect(ng).connect(g);
+        L.srcs.push(n, lfo);
+      }
+    });
+  }
+
+  // Гудок спасательного катера: короткий, хриплый
+  horn(k = 1, pos = null) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const out = this.dest(pos), t = ctx.currentTime;
+    for (const [f, a] of [[196, 0.2], [247, 0.14]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sawtooth'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a * k, t + 0.08);
+      g.gain.setValueAtTime(a * k, t + 1.1); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+      o.connect(this.filt('lowpass', 1400)).connect(g).connect(out);
+      o.start(t); o.stop(t + 1.5);
+    }
+  }
+
+  // Щелчки камер телефонов: россыпь коротких сухих «чк»
+  clicks(k = 1) {
+    const A = this.A;
+    if (!this.ctx) return;
+    const out = this.bus();
+    for (let i = 0; i < 16 * k; i++) A.grain(out, Math.random() * 1.8, 3000 + Math.random() * 2500, 4, 0.008, 0.07);
+  }
+
+  // Гора отвечает: далёкий низкий тон, почти ниже слуха
+  mtTone(k = 1) {
+    if (!this.ctx) return;
+    const out = this.bus();
+    this.A.tone({ dur: 3.5, from: 44, to: 30, gain: 0.35 * k, dest: out });
+    this.A.noiseBurst({ dur: 3, freq: 120, sweepTo: 50, gain: 0.25 * k, attack: 0.4, brown: true, dest: out });
+  }
+
+  // Звезда Вэйр теплеет: тонкий звон и вздох
+  shimmer(k = 1, pos = null) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const out = this.dest(pos), t = ctx.currentTime;
+    for (const [f, a] of [[1318.5, 0.04], [1975.5, 0.025], [2637, 0.012]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a * k, t + 0.8); g.gain.setTargetAtTime(0.0001, t + 1.5, 1.2);
+      o.connect(g).connect(out);
+      o.start(t); o.stop(t + 6);
+    }
   }
 }

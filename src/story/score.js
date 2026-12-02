@@ -703,7 +703,7 @@ export const CUES = {
   // Чёрный экран: колокол Арены — мерный удар каждые 5 с всю ночь (отсчёт до рассвета). Под ним гул и низкий
   // мужской хор; на третьем ударе вступает голос глашатая (сцена). Длинный хвост — до орбиты
   'pro-herald': {
-    sec: 24, peak: 0.55, marks: { bell: [1, 6, 11, 16, 21], herald: 11 },
+    sec: 24, peak: 0.55, marks: { bell: [1, 6, 11, 16, 21], herald: 6.6 },
     build(o) {
       drone(o, 0, 24, 28, { gain: 0.06, attack: 6, release: 5, cut: 170 });
       for (const t of [1, 6, 11, 16, 21]) bell(o, t, 40, t < 11 ? 0.32 : 0.26, { wet: 0.95 });
@@ -1088,6 +1088,169 @@ export const CUES = {
       choir(o, 52, 14, [52, 56, 59, 64, 68], { gain: 0.045, attack: 1.5, release: 8, vowel: 'ah', n: 3 });
       steel(o, 53, 13, [64, 71, 76], { gain: 0.04, attack: 2, release: 8 });
       shimmer(o, 48, 4, 0.12);
+    },
+  },
+
+  // ================================================================ глава 1 «Падение»
+  // Остров, полдень: светло и просто. Педал-стил, рояль ведёт колыбельную в мажоре (её Сэм пел двадцать лет),
+  // лёгкие струнные; к концу (marks.dim) — свет уходит, остаётся один тон
+  'c1-isle': {
+    sec: 64, peak: 0.4, marks: { dim: 52 },
+    build(o) {
+      drone(o, 0, 60, 40, { gain: 0.018, attack: 5, release: 5, cut: 320, wet: 0.7 });
+      steel(o, 0.5, 18, [64, 71, 76], { gain: 0.03, attack: 4, release: 5, glide: 2 });
+      const ch = [[E, 8], [Amaj, 8], [E, 8], [Badd, 8], [Csm, 8], [Amaj, 8]];
+      let t = 2;
+      for (const [chord, len] of ch) {
+        strings(o, t, len + 1.5, chord.slice(1, 4), { gain: 0.016, attack: 2.5, release: 2, cut: 1800, n: 4 });
+        for (let i = 0; i < len; i += 2) piano(o, t + i, chord[1 + (i / 2) % 3] + 12, 0.028, { len: 4, pan: i % 4 ? 0.3 : -0.3, wet: 0.6 });
+        t += len;
+      }
+      LULLABY_A.reduce((b, [m, len]) => { if (m !== null) piano(o, 10 + b * 1.1, m + 12, 0.05, { len: 5, wet: 0.7, pan: 0.1 }); return b + len; }, 0);
+      steel(o, 30, 14, [68, 76], { gain: 0.025, attack: 3, release: 5, glide: 1 });
+      strings(o, 50, 12, [52, 59], { gain: 0.014, attack: 3, release: 4, cut: 900, dark: true });
+    },
+  },
+  // Лайнер: свет темнеет. Суб и тремоло высоких струн, медь кластером; пролёт над пляжем (marks.over) —
+  // глухой удар и провал; потом «Иди» — тихо, и разгон к взлёту (marks.go)
+  'c1-plane': {
+    sec: 46, peak: 0.85, marks: { over: 9, go: 38 },
+    build(o) {
+      drone(o, 0, 44, 28, { gain: 0.06, attack: 1, release: 4, cut: 180 });
+      strings(o, 0, 12, [76, 77, 79], { gain: 0.03, attack: 1.5, release: 3, cut: 5000, trem: 0.8, n: 5 });
+      strings(o, 0.5, 11, [40, 41, 47], { gain: 0.05, attack: 2, release: 3, cut: 1300, trem: 0.5, dark: true, n: 5 });
+      brassChord(o, 4, 6, [40, 41, 46, 52], { gain: 0.06, open: 900, shut: 250, cresc: 1 });
+      roll(o, 5, 4, 0.1, 0.6, { rate0: 6, rate1: 22, snares: false });
+      boom(o, 9, 1.1);
+      sub(o, 9, 0.6, { from: 48, to: 24, decay: 5 });
+      choir(o, 9.2, 10, [40, 46, 52], { gain: 0.035, attack: 0.8, release: 5, vowel: 'oh', n: 4 });
+      // «Иди»: рояль, две ноты Надежды
+      piano(o, 22, 64, 0.06, { len: 7, wet: 0.8 });
+      piano(o, 24, 71, 0.05, { len: 7, wet: 0.8 });
+      strings(o, 21, 17, [52, 56, 59], { gain: 0.025, attack: 4, release: 2, cut: 2000, n: 4 });
+      riser(o, 33, 5, 0.22, { drums: true, choirUp: true });
+      taiko(o, 38, 0.6, { size: 0.75, players: 4, decay: 2.4, wet: 0.9 });
+      sub(o, 38, 0.5, { from: 56, to: 30, decay: 3 });
+      strings(o, 38, 8, [52, 59, 64, 68], { gain: 0.045, attack: 0.5, release: 3, cut: 3400, n: 5 });
+    },
+  },
+  // Погоня: 112 в минуту, остинато низких струн 3+3+2, барабаны; Надежда пробивается у валторн обрывками
+  // (две ноты, три ноты), но не целиком — он ещё не тот, кем станет. Сцена играет её по кругу, пока погоня идёт
+  'c1-chase': {
+    sec: 96, peak: 0.82, marks: { bpm: 112, loop: 14 },
+    build(o) {
+      const beat = 60 / 112, st = beat / 2, bars = Math.floor(94 / (beat * 4));
+      const roots = [40, 40, 45, 43, 40, 40, 45, 47];
+      drone(o, 0, 96, 28, { gain: 0.05, attack: 1.5, release: 3, cut: 170 });
+      for (let bar = 0; bar < bars; bar++) {
+        const t0 = bar * beat * 4, r = roots[bar % 8], k = Math.min(1, 0.5 + bar * 0.02);
+        for (let i = 0; i < 8; i++) {
+          const t = t0 + i * st, acc = PAT[i];
+          if (acc) taiko(o, t, 0.45 * k, { size: 0.9, players: 3, decay: 0.9, spread: 0.6 });
+          stab(o, t, r, st * 0.95, { oct: -12, gain: (acc ? 0.06 : 0.035) * k, cut: acc ? 2000 : 1300, pan: i % 2 ? 0.2 : -0.2 });
+          if (bar >= 6 && (i === 3 || i === 6)) snare(o, t, 0.18 * k, { players: 2, tight: true });
+        }
+        if (bar % 2 === 0) sub(o, t0, 0.4 * k, { from: 56, to: 32, decay: 1.5 });
+        if (bar % 8 === 7) roll(o, t0 + beat * 2.5, beat * 1.5, 0.15, 0.55 * k, { rate0: 8, rate1: 22, snares: true });
+      }
+      strings(o, 8, 86, [52, 59, 64], { gain: 0.028, attack: 6, release: 3, cut: 2600, trem: 0.5, n: 4 });
+      // Обрывки Надежды: две ноты, потом три, выше
+      horns(o, 16, [[64, 2], [71, 4]], beat, { oct: -12, gain: 0.08, open: 1400, shut: 320 });
+      horns(o, 38, [[64, 2], [71, 2], [73, 4]], beat, { oct: -12, gain: 0.085, open: 1500, shut: 320 });
+      section(o, 60, [[64, 2], [71, 2], [73, 4]], beat, { gain: 0.05, cut: 3400, n: 6 });
+      horns(o, 60, [[64, 2], [71, 2], [73, 4]], beat, { gain: 0.07, open: 1700, shut: 360 });
+      choir(o, 40, 50, [52, 59, 64], { gain: 0.022, attack: 6, release: 3, vowel: 'ah', n: 3 });
+    },
+  },
+  // Захват: металл стонет, тянет вниз. Низкие струны, медь давит; предел над набережной — тишина под тремоло,
+  // и на marks.horn валторна берёт первые две ноты Надежды; ровно — оркестр выдыхает, Надежда целиком у струн
+  'c1-hold': {
+    sec: 62, peak: 0.88, marks: { horn: 24, level: 34 },
+    build(o) {
+      drone(o, 0, 60, 28, { gain: 0.06, attack: 0.5, release: 4, cut: 180 });
+      strings(o, 0, 22, [40, 41, 47, 52], { gain: 0.05, attack: 1, release: 2, cut: 1600, trem: 0.6, dark: true, n: 5 });
+      for (let i = 0; i < 8; i++) taiko(o, 1 + i * 2.4, 0.4 + i * 0.03, { size: 0.8, players: 3, decay: 1.6, wet: 0.85 });
+      brassChord(o, 6, 8, [40, 46, 52], { gain: 0.07, low: true, open: 900, shut: 250, cresc: 1 });
+      brassChord(o, 14, 8, [41, 47, 53], { gain: 0.08, low: true, open: 1000, shut: 260, cresc: 1 });
+      roll(o, 18, 5, 0.15, 0.8, { rate0: 6, rate1: 28, snares: true });
+      // Предел: всё уходит, одно тремоло — и валторна
+      strings(o, 22.5, 12, [76, 79], { gain: 0.025, attack: 0.3, release: 3, cut: 5000, trem: 0.9, n: 5 });
+      horns(o, 24, [[64, 2], [71, 5]], 0.9, { oct: -12, gain: 0.1, open: 1600, shut: 320 });
+      sub(o, 24, 0.4, { from: 40, to: 28, decay: 4 });
+      // Ровно: оркестр выдыхает, Надежда целиком
+      boom(o, 34, 0.6);
+      strings(o, 34, 26, [52, 56, 59, 64], { gain: 0.05, attack: 1.2, release: 5, cut: 3200, n: 5 });
+      section(o, 34.5, HOPE, 1.0, { gain: 0.06, cut: 3600, n: 6 });
+      horns(o, 35, HOPE, 1.0, { oct: -12, gain: 0.07, open: 1500, shut: 320 });
+      choir(o, 34.5, 22, [52, 56, 59, 64], { gain: 0.03, attack: 2, release: 5, vowel: 'ah', n: 3 });
+      steel(o, 46, 14, [64, 71, 76], { gain: 0.03, attack: 2, release: 5 });
+    },
+  },
+  // Посадка: удар (marks.hit) и долгий хвост — до тишины, в которой слышно только шипение
+  'c1-water': {
+    sec: 16, peak: 0.8, marks: { hit: 1 },
+    build(o) {
+      riser(o, 0, 1, 0.15, { drums: false, choirUp: false });
+      boom(o, 1, 1.0);
+      sub(o, 1, 0.5, { from: 44, to: 24, decay: 6 });
+      choir(o, 1.2, 10, [40, 47, 52], { gain: 0.035, attack: 0.4, release: 6, vowel: 'oh', n: 4 });
+      strings(o, 1.3, 12, [52, 59, 64], { gain: 0.035, attack: 0.6, release: 6, cut: 2400, n: 5 });
+    },
+  },
+  // После: телефоны, эфир, вечер. Рояль один — Надежда медленно и тихо, струнные тёплым пластом, педал-стил;
+  // к горам (marks.mountain) — темнее, медь Ксарга где-то очень глубоко
+  'c1-news': {
+    sec: 74, peak: 0.42, marks: { mountain: 58 },
+    build(o) {
+      drone(o, 0, 72, 40, { gain: 0.022, attack: 4, release: 5, cut: 300, wet: 0.7 });
+      strings(o, 2, 30, [52, 56, 59], { gain: 0.02, attack: 4, release: 4, cut: 1700, n: 4 });
+      for (let r = 0; r < 2; r++) HOPE4.forEach((m, i) => piano(o, 4 + r * 9 + i * 1.6, m + 12 * r, 0.05, { len: 6, wet: 0.75, pan: 0.15 }));
+      steel(o, 20, 14, [64, 71, 76], { gain: 0.03, attack: 3, release: 5, glide: 2 });
+      strings(o, 30, 26, [49, 52, 56, 61], { gain: 0.022, attack: 4, release: 4, cut: 1800, n: 4 });
+      piano(o, 36, 76, 0.04, { len: 6, wet: 0.8 });
+      piano(o, 44, 73, 0.035, { len: 6, wet: 0.8 });
+      // Горы
+      drone(o, 56, 16, 28, { gain: 0.04, attack: 2, release: 5, cut: 160 });
+      strings(o, 57, 15, [40, 47], { gain: 0.025, attack: 3, release: 5, cut: 800, dark: true });
+      horns(o, 60, XARG, 1, { oct: -12, gain: 0.05, low: true, open: 600, shut: 180 });
+    },
+  },
+  // Маяк, ночь: рояль колыбельной в низах, струнные тихо; спуск в подвал — темнее; сундук и звезда (marks.star) —
+  // педал-стил и высокий звон; отблеск под водой (marks.glint) — хор вздохом
+  'c1-night': {
+    sec: 110, peak: 0.4, marks: { star: 74, glint: 92 },
+    build(o) {
+      drone(o, 0, 108, 40, { gain: 0.022, attack: 5, release: 6, cut: 280, wet: 0.7 });
+      strings(o, 1, 30, [52, 55, 59], { gain: 0.018, attack: 5, release: 4, cut: 1400, n: 4 });
+      LULLABY_A.reduce((b, [m, len]) => { if (m !== null) piano(o, 4 + b * 1.3, m, 0.05, { len: 6, wet: 0.8 }); return b + len; }, 0);
+      piano(o, 28, 64, 0.035, { len: 8, wet: 0.85 });
+      strings(o, 30, 30, [48, 52, 55, 59], { gain: 0.018, attack: 4, release: 5, cut: 1500, n: 4 });
+      // Подвал: ниже и темнее
+      drone(o, 46, 30, 28, { gain: 0.03, attack: 3, release: 4, cut: 170 });
+      strings(o, 48, 24, [40, 47, 52], { gain: 0.02, attack: 4, release: 4, cut: 900, dark: true });
+      piano(o, 56, 52, 0.03, { len: 7, wet: 0.85 });
+      // Звезда теплеет
+      steel(o, 74, 14, [64, 71, 76], { gain: 0.035, attack: 1.5, release: 5, glide: 1.5 });
+      bell(o, 74.05, 88, 0.05, { wet: 0.9 });
+      HOPE4.forEach((m, i) => piano(o, 76 + i * 1.2, m + 12, 0.045, { len: 6, wet: 0.8, pan: -0.15 }));
+      // Отблеск
+      choir(o, 92, 14, [52, 56, 59, 64], { gain: 0.025, attack: 2, release: 6, vowel: 'oo', n: 3 });
+      shimmer(o, 92.5, 4, 0.05, { freq: 5000 });
+    },
+  },
+  // Костюм: рояль — Надежда, одна; на втором круге — струнные, педал-стил и хор, без барабанов.
+  // Это не титр, а вдох: громко будет потом
+  'c1-hope': {
+    sec: 30, peak: 0.6, marks: { strings: 8, end: 26 },
+    build(o) {
+      drone(o, 0, 30, 40, { gain: 0.025, attack: 3, release: 6, cut: 300, wet: 0.7 });
+      HOPE4.forEach((m, i) => piano(o, 1 + i * 1.6, m + 12, 0.07, { len: 7, wet: 0.75 }));
+      strings(o, 8, 20, [52, 56, 59, 64], { gain: 0.04, attack: 3, release: 6, cut: 3000, n: 5 });
+      section(o, 8.5, HOPE, 1.2, { gain: 0.055, cut: 3600, n: 6 });
+      section(o, 8.5 + 12 * 1.2, HOPE_B.slice(0, 4), 1.2, { gain: 0.045, cut: 3600, n: 6 });
+      steel(o, 9, 18, [64, 71, 76], { gain: 0.03, attack: 3, release: 6, glide: 2 });
+      choir(o, 10, 18, [52, 56, 59, 64], { gain: 0.028, attack: 3, release: 6, vowel: 'ah', n: 3 });
+      sub(o, 8, 0.25, { from: 40, to: 28, decay: 4 });
     },
   },
 };

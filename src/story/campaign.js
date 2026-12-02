@@ -5,6 +5,7 @@ import { Beacon } from './beacon.js';
 import { StoryScore } from './score.js';
 import { StorySFX } from './sfx.js';
 import { LightKeeper } from './lights.js';
+import { Unease } from './unease.js';
 import { KinFactory } from '../boss/kinmodel.js';
 
 // Режим «Сюжет»: главы по порядку, между ними свободное время.
@@ -17,6 +18,18 @@ import { KinFactory } from '../boss/kinmodel.js';
 // Глубина резкости — BokehPass из main.js: сцена сюжета задаёт фокус (Scene.focus), здесь он уходит в проход.
 
 const RADIO_DELAY = 6;    // с: через сколько после конца главы звучит зов
+// Что герою уже можно — по главам, к Вторжению (глава 5) открыто всё (docs/story.md, раздел 2).
+// gear — старшая ступень без Shift, boost — Shift, shiftGear — старшая ступень с Shift (3 — +E/Q/F, без R и Tab),
+// interact — действия на E, grab — захват R, powers — удары, X, F, J, лазер, дыхание, boostPowers — Z+ЛКМ и Y+ЛКМ,
+// combos — цифра + ЛКМ, uneasy — неуют в космосе (выше 20–30 км — обморок, unease.js)
+const LADDER = [
+  null,
+  { gear: 1, boost: false, interact: false, grab: false, powers: false, uneasy: true },                 // 1 «Падение»
+  { gear: 2, boost: false, grab: true, powers: false, uneasy: true },                                   // 2 «Надежда»
+  { gear: 3, boost: true, shiftGear: 3, grab: true, powers: false },                                    // 3 «Выше неба»
+  { gear: 3, boost: true, shiftGear: 3, grab: true, powers: true, boostPowers: false, combos: false },  // 4 «Колосс»
+];
+LADDER[0] = LADDER[1];
 
 export class Campaign {
   constructor(scene, world, { player, camRig, camera, hud, env, bokeh = null, renderer = null, composer = null }) {
@@ -33,6 +46,7 @@ export class Campaign {
     this.renderer = renderer;
     this.composer = composer;
     this.lights = new LightKeeper();   // свет сюжета постоянным числом ламп (lights.js)
+    this.unease = new Unease(world.audio, player, camRig);
     this.scene = new Scene({ player, camRig });
     this.beacon = new Beacon(scene);
     this.stage = null;        // площадка: { scene, on, update(dt, camera) }
@@ -40,7 +54,8 @@ export class Campaign {
     this.save = loadSave() || freshSave();
     this.chapter = null;      // идущая глава: { def, run }
     this.free = false;        // свободное время между главами
-    this.callT = -1;          // отсчёт до радио-зова
+    this.indoor = false;      // сцена в помещении: звуки мира (прибой, птицы, город) молчат
+    this.callT = -1;         // отсчёт до радио-зова
     this.token = 0;           // номер запуска: старая сцена после смены главы ничего не трогает
   }
 
@@ -86,8 +101,38 @@ export class Campaign {
     this.score.stop(0.4);
     this.sfx.stopAll(0.4);
     this.setStage(null);
+    this.unease.reset();
     this.free = false;
+    this.indoor = false;
     this.active = false;
+  }
+
+  // Что герою уже можно: идущая глава решает сама (caps), иначе — лестница LADDER. Уровень — идущая глава,
+  // а в свободное время — последняя пройденная (то, чему герой научится в главе, до неё закрыто)
+  get caps() {
+    if (!this.active) return null;
+    if (this.chapter?.run?.caps) return this.chapter.run.caps(this);
+    const lvl = this.chapter ? this.chapter.def.n : Math.max(0, ...this.save.done);
+    return LADDER[lvl] ?? null;
+  }
+
+  // До хода героя: срезать то, что пока нельзя (ЛКМ в сцене не трогаем — она пропускает сцену)
+  preUpdate(input) {
+    const c = this.caps;
+    if (!c) return;
+    if (c.boost === false) input.boost = false;
+    const top = input.boost ? (c.shiftGear ?? 5) : (c.gear ?? 5);
+    if (input.gear > top) input.gear = 0;
+    if (this.scene.on) return;
+    if (c.interact === false) input.interact = false;
+    if (c.grab === false) input.grab = false;
+    if (c.powers === false) {
+      input.punch = input.heavyHeld = input.slam = input.slamHeld = input.laser = input.laserBoost = false;
+      input.breath = input.breathBoost = input.spin = input.dash = false;
+      input.combo = 0;
+    }
+    if (c.boostPowers === false) input.laserBoost = input.breathBoost = false;
+    if (c.combos === false) input.combo = 0;
   }
 
   stopChapter() {
@@ -183,7 +228,10 @@ export class Campaign {
   get timeScale() { return this.active && this.scene.on ? this.scene.rateK : 1; }
 
   // Цвет кадра сцены поверх коррекции игры (зовёт main после своей)
-  applyGrade(grade, bloom) { if (this.active && this.scene.on) this.scene.applyGrade(grade, bloom); }
+  applyGrade(grade, bloom) {
+    if (this.active && this.scene.on) this.scene.applyGrade(grade, bloom);
+    if (this.active) this.unease.applyGrade(grade);
+  }
 
   update(dt, realDt, input) {
     if (!this.active) return;
@@ -193,6 +241,7 @@ export class Campaign {
     if (this.chapter?.run?.update) this.chapter.run.update(this, dt, realDt, input);
     // Ручная камера поверх кадра — после того, как глава поставила кадр
     S.finish(realDt);
+    this.unease.update(realDt, !!this.caps?.uneasy && !S.on, input);
     if (this.free) {
       if (this.callT > 0) {
         this.callT -= realDt;

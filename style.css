@@ -152,6 +152,18 @@ kbd {
   color: #cfe9e1; background: transparent; border: 1px solid rgba(63, 224, 176, 0.5); border-radius: 6px; text-transform: uppercase;
 }
 #menu-btn:hover { border-color: #3fe0b0; color: #fff; }
+/* Облик героя на паузе */
+#wardrobe { margin-top: 26px; }
+#wardrobe.hidden { display: none; }
+.wardrobe-head { font-size: 11px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; opacity: 0.55; }
+.wardrobe-btns { margin-top: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.wardrobe-btns button {
+  padding: 9px 18px; font-size: 13px; font-weight: 700; letter-spacing: 1px; cursor: pointer; font-family: inherit;
+  color: #cfe9e1; background: rgba(14, 22, 30, 0.6); border: 1px solid rgba(207, 233, 225, 0.25); border-radius: 6px;
+}
+.wardrobe-btns button:hover { border-color: #3fe0b0; color: #fff; }
+.wardrobe-btns button.on { color: #08251e; background: #3fe0b0; border-color: #3fe0b0; }
+#wardrobe-note { margin-top: 8px; min-height: 16px; font-size: 12px; opacity: 0.6; }
 
 /* ---------- Битва с боссом ---------- */
 .mode.boss { border-color: rgba(255, 140, 60, 0.45); }

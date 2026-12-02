@@ -104,6 +104,9 @@ function eyeRef(sk, mesh, eyes, R) {
 }
 
 // ---------------------------------------------------------------- тело: одежда, кожа, лицо
+// Нижний край бороды: обычно до основания шеи; beardNeck: false — только под подбородком, шея чистая
+const beardBottom = (B, R, eye) => (B.beardNeck === false ? eye.y - 0.125 : R.neck.y - 0.02);
+
 // Одна программа на всех: различия — в uniform-ах (цвета, пол, возраст, латы, борода)
 function createPersonaMaterial(sk, mesh, eyes, B) {
   const R = bodyRefs(sk, mesh), eye = eyeRef(sk, mesh, eyes, R);
@@ -117,6 +120,7 @@ function createPersonaMaterial(sk, mesh, eyes, B) {
     uBoot: { value: v3(B.boot) }, uGlove: { value: v3(B.glove || B.boot) }, uSigil: { value: v3(B.sigil || [0, 0, 0]) },
     uSkin: { value: v3(B.skin) }, uHair: { value: v3(B.hair) }, uBrow: { value: v3(B.brow || B.hair) },
     uArmor: { value: v3(B.armor || [0, 0, 0]) },
+    uBeardY: { value: beardBottom(B, R, eye) },
     // x — женщина, y — возраст, z — латы, w — борода (0 нет, 1 короткая, 2 полная)
     uLook: { value: new THREE.Vector4(B.sex === 'f' ? 1 : 0, B.age || 0, B.armor ? 1 : 0, B.beard === 'full' ? 2 : B.beard ? 1 : 0) },
     // x — линия волос надо лбом, y — 1 «венчик» (лысина сверху), 2 — бритая голова; z — шрам, w — помада
@@ -133,7 +137,7 @@ function createPersonaMaterial(sk, mesh, eyes, B) {
         varying vec3 vBind;
         varying vec3 vBindN;
         uniform vec3 uHead, uChest, uEye, uC1, uC2, uTrim, uLeg, uBoot, uGlove, uSigil, uSkin, uHair, uBrow, uArmor;
-        uniform float uNeckY, uTop, uHipsY, uKneeY, uElbowX, uWristX, uU, uFootTop;
+        uniform float uNeckY, uTop, uHipsY, uKneeY, uElbowX, uWristX, uU, uFootTop, uBeardY;
         uniform vec4 uLook, uHairL;
         float zTrim = 0.0, zSkin = 0.0, zHair = 0.0, zPlate = 0.0, zSig = 0.0, pH = 0.0;
         ${BUMP_GLSL}
@@ -279,7 +283,7 @@ function createPersonaMaterial(sk, mesh, eyes, B) {
           // Щетина у мужчин без бороды; борода — цветом волос
           float stub = (1.0 - fem) * zSkin * faceFront * smoothstep(uEye.y - 0.055, uEye.y - 0.085, p.y) * smoothstep(uNeckY + 0.02, uNeckY + 0.07, p.y) * (1.0 - lips);
           float stubN = h31(floor(p * 2200.0));
-          float beard = step(0.5, uLook.w) * zSkin * smoothstep(uEye.y - 0.045, uEye.y - 0.06, p.y) * step(uNeckY - 0.02, p.y)
+          float beard = step(0.5, uLook.w) * zSkin * smoothstep(uEye.y - 0.045, uEye.y - 0.06, p.y) * step(uBeardY, p.y)
                         * step(uHead.z - 0.04, p.z) * (1.0 - lips * 0.85) * (1.0 - smoothstep(0.004, 0.0, abs(p.y - lipY) - 0.007) * smoothstep(0.018, 0.012, fdx));
           skinC = mix(skinC, skinC * vec3(0.62, 0.62, 0.68), stub * (1.0 - beard) * (0.4 + 0.28 * stubN) * (1.0 - step(0.5, uLook.w)));
           // Старый шрам через щёку
@@ -532,7 +536,7 @@ export class Personas {
     const B = c.body, female = B.sex === 'f';
     const scene = cloneSkinned(source);
     scene.traverse((o) => { if (o.isSkinnedMesh) o.geometry = o.geometry.clone(); });
-    const sk = new SkinnedHero({ scene }, { height: B.height, chestScale: female ? 0.87 : 1.08 });
+    const sk = new SkinnedHero({ scene }, { height: B.height, chestScale: B.chest ?? (female ? 0.87 : 1.08) });
     const body = sk.meshes.find((m) => m.geometry.attributes.position.count > 5000);
     const eyes = sk.meshes.filter((m) => m !== body);
     if (female) sculptFemale(sk, body, eyes); else sculptBody(sk, body, eyes);
@@ -569,12 +573,12 @@ export class Personas {
     }
     // Борода: короткая — плотно по челюсти, полная — длиннее к подбородку
     if (B.beard) {
-      const eye = eyeRef(sk, body, eyes, R), full = B.beard === 'full';
+      const eye = eyeRef(sk, body, eyes, R), full = B.beard === 'full', low = beardBottom(B, R, eye) - 0.01;
       shell(sk, body, R, (x, y, z) => {
-        if (y > eye.y - 0.045 || y < R.neck.y - 0.03 || z < R.head.z - 0.035) return -1;
+        if (y > eye.y - 0.045 || y < low || z < R.head.z - 0.035) return -1;
         const fdx = Math.abs(x - R.head.x);
         if (fdx < 0.026 && Math.abs(y - (eye.y - 0.086)) < 0.008 && z > eye.z - 0.02) return -1;   // рот открыт
-        return Math.min(eye.y - 0.048 - y, y - (R.neck.y - 0.03), 0.075 - fdx);
+        return Math.min(eye.y - 0.048 - y, y - low, 0.075 - fdx);
       }, (x, y, z, zz) => {
         const chin = smoothstep(eye.y - 0.09, eye.y - 0.14, y) * smoothstep(0.05, 0.0, Math.abs(x - R.head.x));
         const e = smoothstep(-0.01, 0.02, zz);

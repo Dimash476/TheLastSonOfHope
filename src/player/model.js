@@ -460,6 +460,14 @@ export function whirlPose(center, a, R, tilt, outC, victimQ, holderQ) {
 
 const _pivot = new THREE.Vector3();
 
+// Облики героя: число для шейдера костюма (uCivil) и плащ (у спасателя и у боди плаща нет — noCape, его прячет камера)
+export const SKINS = {
+  suit: { code: 0, cape: 0x5e1424, sheen: [0.5, 0.16, 0.2], boot: [0.115, 0.011, 0.022], title: 'Костюм' },
+  rescue: { code: 1, cape: 0x5e1424, sheen: [0.5, 0.16, 0.2], boot: [0.115, 0.011, 0.022], noCape: true, title: 'Форма спасателя' },
+  xarron: { code: 2, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.03, 0.022, 0.014], title: 'Тёмная форма Ксаррона' },
+  bodysuit: { code: 3, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.012, 0.012, 0.015], noCape: true, title: 'Боди Ксаррона' },
+};
+
 export class HeroModel {
   // opts.external: только риг и анимация — тело подключает тот, кто создал модель (см. boss/kinmodel.js)
   constructor(opts = {}) {
@@ -491,16 +499,18 @@ export class HeroModel {
       const body = sk.meshes.find((m) => m.geometry.attributes.position.count > 5000);
       const eyes = sk.meshes.filter((m) => m !== body);
       sculptBody(sk, body, eyes, true);
-      for (const m of eyes) m.material = createEyeMaterial(m);
+      for (const m of eyes) { growEyes(m, EYE_GROW); m.material = createEyeMaterial(m, undefined, undefined, true); }
       this.eyeMats = eyes.map((m) => m.material);
       body.material = createSuitMaterial(sk, body, eyes);
+      this.suitMat = body.material;
       buildHair(sk, body);
-      buildBoots(sk, body);
+      this.bootMat = buildBoots(sk, body);
       this.group.traverse((o) => { if (o.isMesh) o.visible = false; });
       this.group.add(sk.scene);
       sk.scene.traverse((o) => { if (o.isMesh) o.visible = true; });
       this.skinned = sk;
       this.cape = new Cape(this.group);
+      this.setSkin(this.skin);
       this.readyRes(true);
     }).catch((e) => {
       if (this.skinned) { console.warn('Ошибка после загрузки модели персонажа:', e); this.readyRes(true); return; }
@@ -508,6 +518,18 @@ export class HeroModel {
       console.warn('Модель персонажа не загрузилась, остаётся процедурная:', e);
       this.readyRes(false);
     });
+  }
+
+  // Облик: 'suit' — костюм, 'rescue' — форма спасателя, 'xarron' — тёмная форма Ксаррона, 'bodysuit' — боди Ксаррона.
+  // Меняется число в шейдере
+  // костюма и цвет плаща, без пересборки. Плащ спасателю прячет камера по player.noCape (player.setSkin)
+  setSkin(name = 'suit') {
+    this.skin = SKINS[name] ? name : 'suit';
+    const s = SKINS[this.skin];
+    if (this.suitMat) this.suitMat.userData.uCivil.value = s.code;
+    const m = this.cape?.mesh.material;
+    if (m) { m.color.setHex(s.cape); m.sheenColor.setRGB(...s.sheen); }
+    this.bootMat?.color.setRGB(...s.boot);
   }
 
   // Глаза светятся красным, пока работает лазер
@@ -974,6 +996,8 @@ export class HeroModel {
       this.j[n].rotation.set(a[0], a[1], a[2]);
     }
     this.j.pelvis.position.y = 1.0 + (p.bob || 0) + this.runBob - 0.5 * Math.max(p.land || 0, (p.pet || 0) * 0.85);
+    // Слой поз поверх рига (сюжет: рука к груди в «неуюте» космоса, позы сцен)
+    this.overlay?.(this.j, dt);
     if (this.skinned) this.skinned.sync(this);
   }
 }
@@ -1065,11 +1089,14 @@ export function sculptBody(sk, body, eyes, hero = false) {
     'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot']) bones[n] = B(n);
   const head = bones.Head, neck = bones.Neck, chest = bones.Spine2, hips = bones.Hips;
   // Глаза (метры): высота и ширина посадки — ориентир для лепки лица
-  let eyeY = head.y + 0.06, eyeZ = head.z + 0.09;
+  let eyeY = head.y + 0.06, eyeZ = head.z + 0.09, eyeR = 0.012, eyeMid = head.x, eyeDX = 0.032;
   if (eyes.length) {
     const box = new THREE.Box3();
     for (const m of eyes) { m.geometry.computeBoundingBox(); box.union(m.geometry.boundingBox.clone().applyMatrix4(sk.meshInv.get(m).clone().invert()).applyMatrix4(sk.meshInv.get(body))); }
     eyeY = (box.min.y + box.max.y) / 2 / u; eyeZ = box.max.z / u;
+    eyeR = (box.max.y - box.min.y) / 2 / u;
+    eyeMid = (box.min.x + box.max.x) / 2 / u;
+    eyeDX = Math.max(0.02, (box.max.x - box.min.x) / 2 / u - eyeR);
   }
   const gauss = (d, r) => Math.exp(-(d / r) * (d / r));
   const seg = (p, a, b) => {
@@ -1081,7 +1108,7 @@ export function sculptBody(sk, body, eyes, hero = false) {
   for (let i = 0; i < P.count; i++) {
     p.set(P.getX(i) / u, P.getY(i) / u, P.getZ(i) / u);
     n.set(N.getX(i), N.getY(i), N.getZ(i));
-    let push = 0, sx = 1, dz = 0, dy = 0;
+    let push = 0, sx = 1, dz = 0, dy = 0, ox = 0;
     const cx = p.x - hips.x, side = Math.sign(cx) || 1;
     const front = Math.max(0, n.z), up = Math.max(0, n.y);
     const isHead = p.y > neck.y + 0.02 && Math.abs(cx) < 0.13;
@@ -1118,6 +1145,13 @@ export function sculptBody(sk, body, eyes, hero = false) {
         sx -= 0.035 * gauss(p.y - (eyeY - 0.055), 0.03) * fz;
         dz += 0.0022 * gauss(p.y - (eyeY - 0.008), 0.016) * gauss(ax, 0.008) * fz;
         sx -= 0.06 * gauss(p.y - (eyeY - 0.04), 0.022) * gauss(ax, 0.016) * fz;
+        // Глаза крупнее: веки вокруг каждого глаза раздвигаются от его центра (яблоко увеличено — growEyes)
+        const lidZ = THREE.MathUtils.smoothstep(p.z, eyeZ - 0.03, eyeZ - 0.008);
+        for (const sg of [-1, 1]) {
+          const qx = p.x - (eyeMid + sg * eyeDX), qy = p.y - eyeY;
+          const w = (EYE_GROW - 1) * 1.25 * gauss(Math.hypot(qx, qy), eyeR * 1.7) * lidZ;
+          ox += qx * w; dy += qy * w;
+        }
       }
       // Квадратный подбородок: вперёд, чуть вниз и шире
       const chin = gauss(p.y - (eyeY - 0.13), 0.018) * gauss(ax, 0.03) * fz;
@@ -1128,12 +1162,28 @@ export function sculptBody(sk, body, eyes, hero = false) {
       // Надбровные дуги
       dz += 0.0032 * gauss(p.y - (eyeY + 0.021), 0.009) * gauss(ax - 0.03, 0.03) * THREE.MathUtils.smoothstep(p.z, eyeZ - 0.03, eyeZ);
     }
-    const x = head && isHead ? head.x + (p.x - head.x) * sx : p.x;
+    const x = (head && isHead ? head.x + (p.x - head.x) * sx : p.x) + ox;
     P.setXYZ(i, (x + n.x * push) * u, (p.y + n.y * push + dy) * u, (p.z + n.z * push + dz) * u);
   }
   P.needsUpdate = true;
   g.computeVertexNormals();
   g.computeBoundingBox();
+}
+
+// Глаза героя крупнее: каждое глазное яблоко растёт от своего центра (веки раскрывает sculptBody)
+const EYE_GROW = 1.12;
+function growEyes(mesh, k) {
+  const g = mesh.geometry, P = g.attributes.position;
+  g.computeBoundingBox();
+  const bb = g.boundingBox, R = (bb.max.y - bb.min.y) / 2, mid = (bb.min.x + bb.max.x) / 2;
+  const cx = Math.max(0, (bb.max.x - bb.min.x) / 2 - R), cy = (bb.min.y + bb.max.y) / 2, cz = bb.max.z - R;
+  for (let i = 0; i < P.count; i++) {
+    const ex = mid + Math.sign(P.getX(i) - mid) * cx;
+    P.setXYZ(i, ex + (P.getX(i) - ex) * k, cy + (P.getY(i) - cy) * k, cz + (P.getZ(i) - cz) * k);
+  }
+  P.needsUpdate = true;
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
 }
 
 // Точки скелета в исходной позе в координатах сетки, переведённые в метры
@@ -1149,15 +1199,25 @@ export function bodyRefs(sk, mesh) {
   };
 }
 
-// Зона волос (та же формула, что и в шейдере): > 0 — волосы, значение растёт к макушке
+// Зона волос (та же формула, что и в шейдере): > 0 — волосы, значение растёт к макушке.
+// Раньше линия на висках шла почти по темени (лысые бока, «шлем» сверху): теперь виски опускаются к уху (HAIR_TEMPLE)
+const HAIR_SIDE = 0.6, HAIR_TEMPLE = 0.42;
 function hairZone(R, x, y, z) {
   if (y < R.neck.y + 0.015 || Math.abs(x - R.head.x) > 0.4) return -1;
   const t = (y - R.head.y) / Math.max(R.top - R.head.y, 1e-3);
-  const back = THREE.MathUtils.clamp((R.head.z - z) / 0.08 + 0.6, 0, 1);
-  // Спереди линия высокая, с залысинами у висков; сбоку — над ушами; сзади — низко
-  const front = 0.72 + 0.06 * smoothstep(0.012, 0.045, Math.abs(x - R.head.x));
-  return t - lerp(front, 0.05, back * back);
+  const back = THREE.MathUtils.clamp((R.head.z - z) / 0.08 + HAIR_SIDE, 0, 1);
+  // Спереди — линия лба, сбоку — над ушами (не выше), сзади — низко
+  const ax = Math.abs(x - R.head.x);
+  const front = lerp(0.72 + 0.05 * smoothstep(0.012, 0.04, ax), HAIR_TEMPLE, smoothstep(0.045, 0.074, ax));
+  return t - lerp(front, 0.05, back * back) - earCut(R.head, x, y, z);
 }
+
+// Уши не под волосами: вокруг уха волос сходит на нет (та же формула в шейдере костюма)
+function earCut(H, x, y, z) {
+  const d = Math.hypot((y - H.y - EAR.y) / EAR.ry, (z - H.z - EAR.z) / EAR.rz);
+  return 0.5 * smoothstep(1.4, 0.85, d) * smoothstep(0.052, 0.068, Math.abs(x - H.x));
+}
+const EAR = { y: 0.105, ry: 0.045, z: -0.02, rz: 0.032 };
 
 // Костюм рисуется шейдером по зонам тела (в координатах исходной позы сетки):
 // белый костюм с V-образными панелями и красной окантовкой, тёмно-красные кожаные
@@ -1180,10 +1240,12 @@ function createSuitMaterial(sk, mesh, eyes) {
   }
 
   const mat = new THREE.MeshPhysicalMaterial({ roughness: 0.62, metalness: 0.0, sheen: 0.45, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.26, 0.26, 0.27) });
+  // 1 — форма спасателя вместо костюма (сюжет, глава 1); меняется без пересборки шейдера
+  mat.userData.uCivil = { value: 0 };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uHead: { value: R.head }, uNeckY: { value: R.neck.y }, uTop: { value: R.top },
-      uChest: { value: R.chest }, uHipsY: { value: R.hips.y },
+      uChest: { value: R.chest }, uHipsY: { value: R.hips.y }, uCivil: mat.userData.uCivil, uElbowX: { value: Math.abs(R.fore.x - R.chest.x) }, uKneeY: { value: R.knee.y },
       uBracerX: { value: R.fore.x + (R.hand.x - R.fore.x) * 0.42 },
       uBootY: { value: R.knee.y - (R.knee.y - R.foot.y) * 0.38 },
       uU: { value: R.u }, uEye: { value: eye }, uFootTop: { value: R.minY + 0.08 },
@@ -1196,7 +1258,7 @@ function createSuitMaterial(sk, mesh, eyes) {
         varying vec3 vBind;
         varying vec3 vBindN;
         uniform vec3 uHead, uChest, uEye;
-        uniform float uNeckY, uTop, uHipsY, uBracerX, uBootY, uU, uFootTop;
+        uniform float uNeckY, uTop, uHipsY, uBracerX, uBootY, uU, uFootTop, uCivil, uElbowX, uKneeY;
         float zoneRed = 0.0, zoneSkin = 0.0, zoneHair = 0.0, zoneGold = 0.0, suitH = 0.0;
         ${BUMP_GLSL}
         float segDist(vec2 p, vec2 a, vec2 b) {
@@ -1273,23 +1335,86 @@ function createSuitMaterial(sk, mesh, eyes) {
           float grain = fract(sin(dot(floor(p * 900.0), vec3(12.9, 78.2, 37.7))) * 43758.5);
           suitH += (grain - 0.5) * 0.00012 * fine * zoneRed;
 
+          // ---- Форма спасателя: красная футболка с коротким рукавом, тёмные шорты; шея, руки и голени открыты ----
+          float civSkin = 0.0;
+          if (uCivil > 2.5) {
+            // ---- Боди Ксаррона (3): та же чёрная ткань, но облегающая и без брони. Тонкие золотые линии по V-панелям,
+            // бокам корпуса и ног, по верху рук, у ворота, на талии и по краю перчаток и сапог; на груди — звезда Вэйр ----
+            red = vec3(0.012, 0.012, 0.015);    // перчатки и сапоги — та же чернь, чуть глаже
+            gold = vec3(0.6, 0.42, 0.13);
+            float ax = abs(p.x - uChest.x);
+            col = mix(vec3(0.012, 0.012, 0.016), vec3(0.0065, 0.007, 0.0095), max(inside, 1.0 - torso));
+            float th = 1.0 - smoothstep(0.0011, 0.0024, vd);
+            float lineV = torso * th;
+            float collar = step(ax, 0.075) * (1.0 - smoothstep(0.0011, 0.0024, abs(p.y - (uNeckY - 0.012)))) * step(-0.1, nb.z);
+            float waist = step(ax, 0.21) * (1.0 - bracer) * (1.0 - smoothstep(0.0011, 0.0024, bd));
+            // Швы по нормали: бок корпуса и ног (наружу), верх рук
+            float edgeZ = 1.0 - smoothstep(0.035, 0.075, abs(nb.z));
+            float sideSeam = edgeZ * step(0.75, abs(nb.x)) * step(0.0, (p.x - uChest.x) * nb.x) * step(ax, 0.25) * step(uBootY, p.y) * step(p.y, uNeckY - 0.13);
+            float armTop = edgeZ * step(0.75, nb.y) * step(0.26, ax) * (1.0 - bracer);
+            float cuff = max(1.0 - smoothstep(0.0012, 0.0026, abs(abs(p.x) - uBracerX)), 1.0 - smoothstep(0.0012, 0.0026, abs(p.y - uBootY)));
+            float lines = max(max(max(lineV, collar), max(waist, cuff)), max(sideSeam, armTop));
+            zoneRed = max(bracer, boot);
+            zoneGold = max(lines, star);
+            col = mix(col, gold, star);
+            // Облегающая ткань: мелкий рубчик поперёк, линии чуть выступают
+            suitH = (sin(p.y * 1700.0 + p.x * 300.0) * 0.00012 * fine) * (1.0 - zoneRed) + lines * 0.0006 + star * 0.0014 + zoneRed * 0.0006;
+          } else if (uCivil > 1.5) {
+            // ---- Тёмная форма Ксаррона (2): почти чёрная плотная ткань под горло, тёмная бронза на плечах,
+            // наручах, поясе и сапогах, тонкий бронзовый кант, на груди — золотая звезда дома Вэйр без круга ----
+            red = vec3(0.16, 0.095, 0.04);      // тёмная бронза (металл: на свету темнеет, бликует медью)
+            gold = vec3(0.6, 0.42, 0.13);       // золото Вэйр
+            float ax = abs(p.x - uChest.x);
+            col = mix(vec3(0.016, 0.016, 0.02), vec3(0.009, 0.0095, 0.012), max(inside, 1.0 - torso));
+            // Стёганые горизонтальные швы на корпусе — строгая выправка Тарвэна
+            float quilt = torso * (1.0 - inside) * (1.0 - smoothstep(0.0015, 0.003, abs(fract(p.y * 22.0) - 0.5) / 22.0));
+            col *= 1.0 - 0.35 * quilt;
+            // Наплечники: от основания шеи до плеча, сверху
+            float pauld = step(uNeckY - 0.11, p.y) * step(p.y, uNeckY + 0.06) * smoothstep(0.11, 0.135, ax) * step(ax, 0.3) * smoothstep(-0.2, 0.3, nb.y);
+            zoneRed = max(max(bracer, boot), max(belt, pauld));
+            zoneGold = max(max(trim, buckle), star);
+            col = mix(col, gold, star);
+            suitH = suitH * (1.0 - disc) + star * 0.0014 + pauld * 0.0022 - quilt * 0.0003 * fine;
+          } else if (uCivil > 0.5) {
+            float ax = abs(p.x - uChest.x);
+            // Круглый ворот у основания шеи (спереди чуть ниже), плечи закрыты
+            float shirtTop = mix(uNeckY - 0.004 - 0.018 * smoothstep(0.2, 0.8, nb.z) * (1.0 - smoothstep(0.0, 0.07, ax)), uNeckY + 0.2, smoothstep(0.06, 0.11, ax));
+            float sleeve = mix(0.2, uElbowX, 0.55), waist = beltY - 0.05;
+            float arm = step(sleeve, ax);
+            float shirt = step(waist, p.y) * step(p.y, shirtTop) * (1.0 - arm);
+            float shin = step(p.y, uKneeY + 0.07) * (1.0 - arm);
+            civSkin = max(max(arm, step(shirtTop, p.y)), shin);
+            // Кромка рукава и ворота, светлый крест спасателя на груди слева
+            float hem = shirt * max(1.0 - smoothstep(0.004, 0.008, sleeve - ax), 1.0 - smoothstep(0.004, 0.008, shirtTop - p.y));
+            vec2 cq = abs(p.xy - vec2(uChest.x + 0.085, uChest.y + 0.07));
+            float mark = shirt * step(uChest.z + 0.02, p.z) * smoothstep(0.2, 0.5, nb.z) * step(min(cq.x, cq.y), 0.006) * step(max(cq.x, cq.y), 0.02);
+            col = mix(vec3(0.018, 0.022, 0.034), vec3(0.42, 0.028, 0.022) * (1.0 - 0.18 * hem), shirt);
+            col = mix(col, vec3(0.62, 0.62, 0.6), mark);
+            // Хлопок: мягкие складки; на штанах — вдоль ноги
+            suitH = (sin(p.x * 900.0 + p.y * 140.0) * 0.00025 + sin(p.y * 520.0) * 0.0002 * (1.0 - shirt)) * fine * (1.0 - civSkin) + hem * 0.0008;
+            zoneRed = 0.0;
+            zoneGold = 0.0;
+          }
+
           // ---- Лицо, брови, волосы ----
-          zoneSkin = step(uNeckY + 0.015, p.y) * step(abs(p.x - uHead.x), 0.4);
+          zoneSkin = max(step(uNeckY + 0.015, p.y) * step(abs(p.x - uHead.x), 0.4), civSkin);
           float t = (p.y - uHead.y) / max(uTop - uHead.y, 1e-3);
-          float back = clamp((uHead.z - p.z) / 0.08 + 0.6, 0.0, 1.0);
-          float hFront = 0.72 + 0.06 * smoothstep(0.012, 0.045, abs(p.x - uHead.x));
-          float hairLine = mix(hFront, 0.05, back * back) + (fract(sin(p.x * 251.7) * 437.5) - 0.5) * 0.02;
+          float back = clamp((uHead.z - p.z) / 0.08 + ${HAIR_SIDE.toFixed(3)}, 0.0, 1.0);
+          float hFront = mix(0.72 + 0.05 * smoothstep(0.012, 0.04, abs(p.x - uHead.x)), ${HAIR_TEMPLE.toFixed(3)}, smoothstep(0.045, 0.074, abs(p.x - uHead.x)));
+          float earD = length(vec2((p.y - uHead.y - ${EAR.y.toFixed(3)}) / ${EAR.ry.toFixed(3)}, (p.z - uHead.z - (${EAR.z.toFixed(3)})) / ${EAR.rz.toFixed(3)}));
+          float earC = 0.5 * smoothstep(1.4, 0.85, earD) * smoothstep(0.052, 0.068, abs(p.x - uHead.x));
+          float hairLine = mix(hFront, 0.05, back * back) + earC + (fract(sin(p.x * 251.7) * 437.5) - 0.5) * 0.02;
           zoneHair = zoneSkin * smoothstep(hairLine - 0.015, hairLine + 0.015, t);
-          zoneHair *= mix(0.6, 1.0, smoothstep(0.1, 0.3, t));    // короткий затылок
-          // Брови: дуга над глазом, чуть приподнята к внешнему краю
+          zoneHair *= mix(0.85, 1.0, smoothstep(0.04, 0.16, t));    // короткий затылок
+          // Брови: густые, низко над глазом, почти прямые — лишь чуть опускаются к внешнему краю
           float ex = abs(uEye.x - uHead.x);
           float dx = abs(p.x - uHead.x) - ex;
-          float browY = uEye.y + 0.024 + 0.0045 * (1.0 - (dx / 0.024) * (dx / 0.024)) - dx * 0.05;
-          float bw = mix(0.0042, 0.0018, clamp(dx / 0.022 * 0.5 + 0.5, 0.0, 1.0));
-          float brow = zoneSkin * step(uEye.z - 0.02, p.z) * (1.0 - smoothstep(0.016, 0.022, abs(dx + 0.002)))
-                       * (1.0 - smoothstep(bw * 0.45, bw, abs(p.y - browY)));
-          brow *= 0.75 + 0.25 * fract(sin(p.x * 3100.0 + p.y * 1700.0) * 43758.5);
-          zoneHair = max(zoneHair, brow * 0.85);
+          float browY = uEye.y + 0.0195 + 0.002 * (1.0 - (dx / 0.024) * (dx / 0.024)) - dx * 0.03;
+          float bw = mix(0.0064, 0.0034, clamp(dx / 0.022 * 0.5 + 0.5, 0.0, 1.0));
+          float brow = zoneSkin * step(uEye.z - 0.02, p.z) * (1.0 - smoothstep(0.017, 0.023, abs(dx + 0.002)))
+                       * (1.0 - smoothstep(bw * 0.5, bw, abs(p.y - browY)));
+          brow *= 0.82 + 0.18 * fract(sin(p.x * 3100.0 + p.y * 1700.0) * 43758.5);
+          zoneHair = max(zoneHair, brow * 0.95);
           // Лёгкий румянец на щеках и губах
           // (пятном на скуле, а не полосой через всё лицо)
           float cheek = zoneSkin * exp(-pow((p.y - (uEye.y - 0.032)) / 0.02, 2.0)) * exp(-pow((abs(p.x - uHead.x) - 0.048) / 0.02, 2.0));
@@ -1302,7 +1427,9 @@ function createSuitMaterial(sk, mesh, eyes) {
           skinC = mix(skinC, skinC * vec3(0.9, 0.68, 0.64), lips * 0.6);
           // Лёгкая тень щетины на челюсти, подбородке и над губой
           float faceFront = smoothstep(uEye.z - 0.075, uEye.z - 0.035, p.z);
-          float stub = zoneSkin * faceFront * smoothstep(uEye.y - 0.06, uEye.y - 0.105, p.y) * smoothstep(uNeckY + 0.02, uNeckY + 0.07, p.y) * (1.0 - lips);
+          // (в футболке шея открыта ниже — щетина сходит на нет плавно, без светлой полосы у ворота)
+          float stubLow = mix(uNeckY + 0.02, uNeckY - 0.06, step(0.5, uCivil) * step(uCivil, 1.5));
+          float stub = zoneSkin * faceFront * smoothstep(uEye.y - 0.06, uEye.y - 0.105, p.y) * smoothstep(stubLow, uNeckY + 0.07, p.y) * (1.0 - lips);
           stub = max(stub, 0.6 * zoneSkin * faceFront * smoothstep(0.03, 0.02, fdx) * smoothstep(0.006, 0.0, abs(p.y - (uEye.y - 0.071))));
           float stubN = fract(sin(dot(floor(p * 2200.0), vec3(12.9, 78.2, 37.7))) * 43758.5);
           skinC = mix(skinC, skinC * vec3(0.72, 0.71, 0.76), stub * (0.26 + 0.18 * stubN));
@@ -1324,12 +1451,14 @@ function createSuitMaterial(sk, mesh, eyes) {
           diffuseColor.rgb = col;
         }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.42, step(2.5, uCivil));    // боди — глаже ткани костюма
         roughnessFactor = mix(roughnessFactor, 0.33, zoneRed);
         roughnessFactor = mix(roughnessFactor, 0.38, zoneGold);
         roughnessFactor = mix(roughnessFactor, 0.44, zoneSkin);
         roughnessFactor = mix(roughnessFactor, 0.75, zoneHair);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-        metalnessFactor = mix(metalnessFactor, 1.0, zoneGold * (1.0 - zoneSkin));`)
+        metalnessFactor = mix(metalnessFactor, 1.0, zoneGold * (1.0 - zoneSkin));
+        metalnessFactor = mix(metalnessFactor, 0.85, zoneRed * step(1.5, uCivil) * step(uCivil, 2.5) * (1.0 - zoneSkin));`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = heroBump(-vViewPosition, normal, suitH);`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
@@ -1368,20 +1497,20 @@ function buildHair(sk, body) {
   const SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
   for (const [v, j] of remap) {
     const x = P.getX(v) / R.u, y = P.getY(v) / R.u, z = P.getZ(v) / R.u;
-    // Классическая мужская стрижка: виски и затылок короткие (но не выбритые),
-    // сверху длиннее — волнистые пряди зачёсаны назад и чуть набок
-    const edge = Math.pow(smoothstep(-0.012, 0.22, zone[v]), 1.3);
+    // Ровная короткая классическая стрижка: волос одной толщины по всей голове (бока и затылок — ~1 см,
+    // а не тонкая плёнка под «шапкой» сверху), сверху чуть длиннее, мягко зачёсан назад; у края — короткий скос
+    const edge = Math.pow(smoothstep(-0.012, 0.07, zone[v]), 0.8);
     const sideK = smoothstep(0.2, 0.75, crown[v]);
-    const top = smoothstep(0.6, 0.86, crown[v]);
+    const top = smoothstep(0.55, 0.9, crown[v]);
     const frontK = THREE.MathUtils.clamp((z - R.head.z) / 0.1 + 0.5, 0, 1);
-    // Волна: крупные завитки-пряди сверху, мельче — по бокам
+    // Волна: мелкие пряди сверху, едва заметные
     const wave = Math.pow(Math.sin(z * 95 + Math.sin(x * 70) * 1.8 + Math.sin(x * 23) * 2.5) * 0.5 + 0.5, 1.5);
-    const thick = edge * (0.003 + 0.004 * sideK + top * (0.011 + 0.009 * frontK) + top * 0.01 * wave);
+    const thick = edge * (0.0085 + 0.0025 * sideK + top * (0.004 + 0.003 * frontK) + top * 0.0025 * wave);
     const nx = N.getX(v), ny = N.getY(v), nz = N.getZ(v);
     const sweep = edge * top;
-    pos[j * 3] = (x + nx * thick + 0.005 * sweep) * R.u;                        // чуть набок
-    pos[j * 3 + 1] = (y + ny * thick + 0.007 * sweep * frontK) * R.u;           // приподняты надо лбом
-    pos[j * 3 + 2] = (z + nz * thick - 0.007 * sweep * (0.4 + frontK)) * R.u;   // зачёс назад
+    pos[j * 3] = (x + nx * thick + 0.002 * sweep) * R.u;                        // чуть набок
+    pos[j * 3 + 1] = (y + ny * thick + 0.003 * sweep * frontK) * R.u;           // чуть приподняты надо лбом
+    pos[j * 3 + 2] = (z + nz * thick - 0.003 * sweep * (0.4 + frontK)) * R.u;   // зачёс назад
     for (let c = 0; c < 4; c++) { si[j * 4 + c] = SI.getComponent(v, c); sw[j * 4 + c] = SW.getComponent(v, c); }
   }
   const hg = new THREE.BufferGeometry();
@@ -1413,15 +1542,15 @@ function buildHair(sk, body) {
           float fine = 1.0 - smoothstep(0.0004, 0.0012, length(fwidth(p)));
           diffuseColor.rgb *= mix(1.0, 0.8 + 0.4 * strand, fine);
           hairH = sin(s * 6.2832) * 0.00018 * fine;
-          // Короткие виски и затылок (fade): сквозь короткий волос просвечивает кожа
+          // Короткий затылок у самой шеи: кожа чуть просвечивает только у кромки
           float crown = (p.y - uHeadY) / max(uTop - uHeadY, 1e-3);
-          float fade = (1.0 - smoothstep(0.1, 0.3, crown)) * 0.55;
+          float fade = (1.0 - smoothstep(0.04, 0.16, crown)) * 0.3;
           // Волнистые пряди: крупные волны поперёк зачёса — светлые гребни и тёмные впадины
           float topK = smoothstep(0.35, 0.75, crown);
           float wv = sin(p.z * 95.0 + sin(p.x * 70.0) * 1.8 + sin(p.x * 23.0) * 2.5);
           float clump = sin(p.x * 160.0 + sin(p.z * 60.0) * 2.0);
-          diffuseColor.rgb *= mix(1.0, 0.72 + 0.55 * (0.5 + 0.5 * wv) + 0.12 * clump, topK);
-          hairH += (wv * 0.0016 + clump * 0.0005) * topK;
+          diffuseColor.rgb *= mix(1.0, 0.82 + 0.32 * (0.5 + 0.5 * wv) + 0.08 * clump, topK);
+          hairH += (wv * 0.0009 + clump * 0.0004) * topK;
           // Каштановый отлив на кончиках сверху
           diffuseColor.rgb *= 1.0 + 0.35 * smoothstep(0.75, 0.97, crown) * (0.5 + 0.5 * wv);
           float dots = fract(sin(dot(floor(p * 2600.0), vec3(12.9, 78.2, 37.7))) * 43758.5);
@@ -1476,6 +1605,7 @@ function buildBoots(sk, body) {
     const boot = new THREE.Mesh(makeBootGeometry(L, 0.108), leather);
     sk.attach(side + 'Foot', boot, c, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw));
   }
+  return leather;
 }
 
 // Лофт по длине стопы: сечения — суперэллипсы, подошва плоская
@@ -1512,15 +1642,17 @@ export function makeBootGeometry(L, W) {
 }
 
 // Глаза: белок, серо-голубая радужка с тёмным ободком и лучиками, зрачок, влажный блеск
-export function createEyeMaterial(mesh, irisIn = 'vec3(0.2, 0.32, 0.42)', irisOut = 'vec3(0.34, 0.44, 0.5)') {
+// hero — глаза героя: радужка чуть шире и живее, белок чище, блеск влажнее
+export function createEyeMaterial(mesh, irisIn = 'vec3(0.2, 0.32, 0.42)', irisOut = 'vec3(0.34, 0.44, 0.5)', hero = false) {
   // Радужка и зрачок — по расстоянию от оси взгляда каждого глаза (центры из габаритов меша).
   // Оба глаза — один меш: центр глаза — на радиус внутрь от края (не четверть ширины: так зрачки сходились к носу)
   mesh.geometry.computeBoundingBox();
   const bb = mesh.geometry.boundingBox;
   const R = (bb.max.y - bb.min.y) / 2, cx = (bb.max.x - bb.min.x) / 2 - R, cy = (bb.max.y + bb.min.y) / 2;
   const cz = bb.max.z - R, f = (v) => v.toFixed(5);
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.18, envMapIntensity: 0.4 });
-  mat.customProgramCacheKey = () => 'eye-' + irisIn + irisOut;
+  const mat = new THREE.MeshStandardMaterial({ roughness: hero ? 0.1 : 0.18, envMapIntensity: hero ? 0.65 : 0.4 });
+  mat.customProgramCacheKey = () => 'eye-' + irisIn + irisOut + (hero ? '-h' : '');
+  const IR = hero ? 0.56 : 0.5, sc = hero ? 'vec3(0.7, 0.67, 0.64)' : 'vec3(0.6, 0.57, 0.54)';
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vBind;')
@@ -1532,12 +1664,13 @@ export function createEyeMaterial(mesh, irisIn = 'vec3(0.2, 0.32, 0.42)', irisOu
           vec2 q = vec2(abs(vBind.x - ${f(bb.min.x + bb.max.x)} * 0.5) - ${f(cx)}, vBind.y - ${f(cy)}) / ${f(R)};
           float front = step(${f(cz)}, vBind.z);
           float r = length(q);
-          float iris = front * (1.0 - smoothstep(0.5, 0.56, r));
+          float iris = front * (1.0 - smoothstep(${f(IR)}, ${f(IR + 0.06)}, r));
           float pupil = front * (1.0 - smoothstep(0.2, 0.24, r));
-          float ring = smoothstep(0.38, 0.54, r);
+          float ring = smoothstep(${f(IR - 0.12)}, ${f(IR + 0.04)}, r);
           float rays = 0.8 + 0.2 * sin(atan(q.y, q.x) * 37.0) * sin(atan(q.y, q.x) * 11.0 + 1.3);
-          vec3 sclera = vec3(0.6, 0.57, 0.54) * (0.82 + 0.18 * front);
-          vec3 irisC = mix(${irisIn}, ${irisOut}, smoothstep(0.24, 0.42, r)) * rays;
+          vec3 sclera = ${sc} * (0.82 + 0.18 * front);
+          vec3 irisC = mix(${irisIn}, ${irisOut}, smoothstep(0.24, ${f(IR - 0.08)}, r)) * rays;
+          ${hero ? 'irisC = mix(irisC * 1.25, irisC, smoothstep(0.22, 0.32, r));    // светлый венчик у зрачка' : ''}
           irisC = mix(irisC, vec3(0.05, 0.07, 0.1), ring * 0.8);
           diffuseColor.rgb = mix(mix(sclera, irisC, iris), vec3(0.01), pupil);
         }`);
