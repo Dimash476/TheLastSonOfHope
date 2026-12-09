@@ -50,13 +50,17 @@ export class Unease {
     const c = this.cine, sick = !!c && c.t < CINE.sick;
     if (!this.out && on && earth && P.pos.y > this.faintAt && !P.driven) this.faint();
     if (!this.out && P.pos.y < FROM) this.faintAt = this.pickFaint();
-    const target = on || this.out ? smoothstep(FROM, FULL, P.pos.y) : 0;
+    // hold — сцена держит неуют сама (глава 3, «Предел»): иней и сердце в её руках; noHand — руки заняты сценой
+    const target = this.hold != null ? this.hold : on || this.out ? smoothstep(FROM, FULL, P.pos.y) : 0;
     this.k = damp(this.k, target, target > this.k ? 0.8 : 1.6, dt);
     // В сцене: сперва плохо (рука к груди, темнеет только в такт сердцу), потом обмяк, темнота — в конце
     this.black = damp(this.black, this.out && (!c || c.t > CINE.dark) ? 1 : 0, this.out ? 1.6 : 0.9, dt);
     this.limp = damp(this.limp, this.out && !sick ? 1 : 0, this.out ? 2.5 : 1.5, dt);
     const k = Math.max(this.k < 0.002 ? 0 : this.k, this.black < 0.002 ? 0 : this.black);
-    this.hand = damp(this.hand, sick ? 1 : !this.out && this.k > 0.15 ? Math.min(1, this.k * 1.4) : 0, sick ? 5 : 3, dt);
+    this.hand = damp(this.hand, sick ? 1 : !this.out && !this.noHand && this.k > 0.15 ? Math.min(1, this.k * 1.4) : 0, sick ? 5 : 3, dt);
+    // Затухшее — в ноль: главы ставят свои позы, только когда руки героя свободны (hand == 0)
+    if (this.hand < 1e-3) this.hand = 0;
+    if (this.limp < 1e-3) this.limp = 0;
     this.sound(dt, k);
     this.draw(dt, k);
     // Поза поверх рига героя: ставим, пока есть что ставить, и снимаем, когда прошло

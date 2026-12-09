@@ -50,9 +50,10 @@ const PUFF_F = `
   }`;
 
 export class Puffs {
-  // kind: 'smoke' | 'fire' | 'spray' (брызги: белые, падают)
+  // kind: 'smoke' | 'fire' | 'spray' (брызги: белые, падают) | 'dust' (пыль планеты цвета tint, медленно оседает)
   constructor(scene, kind = 'smoke', max = 700) {
     this.kind = kind;
+    this.tint = new THREE.Color(0.5, 0.48, 0.46);
     this.max = max;
     const base = new THREE.PlaneGeometry(1, 1);
     const geo = new THREE.InstancedBufferGeometry();
@@ -90,15 +91,15 @@ export class Puffs {
   clear() { this.p.length = 0; this.mesh.geometry.instanceCount = 0; }
 
   update(dt) {
-    const P = this.p, fire = this.kind === 'fire', spray = this.kind === 'spray';
+    const P = this.p, fire = this.kind === 'fire', spray = this.kind === 'spray', dust = this.kind === 'dust';
     let w = 0;
     for (let i = 0; i < P.length; i++) {
       const c = P[i];
       c.t += dt;
       if (c.t >= c.life) continue;
       // Скорость гаснет: огонь сносит назад и вверх, дым медленно расплывается и поднимается
-      const drag = Math.exp(-(fire ? 1.5 : spray ? 0.6 : 0.35) * dt);
-      c.vx *= drag; c.vy = c.vy * drag + (fire ? 3 : spray ? -9.8 : 0.25) * dt; c.vz *= drag;
+      const drag = Math.exp(-(fire ? 1.5 : spray ? 0.6 : dust ? 0.9 : 0.35) * dt);
+      c.vx *= drag; c.vy = c.vy * drag + (fire ? 3 : spray ? -9.8 : dust ? -0.8 : 0.25) * dt; c.vz *= drag;
       c.x += c.vx * dt; c.y += c.vy * dt; c.z += c.vz * dt;
       c.rot += c.spin * dt;
       const k = c.t / c.life;
@@ -108,6 +109,9 @@ export class Puffs {
         // Белый — жёлтый — оранжевый — тёмно-красный
         a = c.alpha * Math.min(1, c.t * 12) * (1 - k) * (1 - k);
         r = 2.6 - 0.6 * k; g = 1.7 * (1 - k) + 0.25; b = 0.7 * (1 - k * 1.6);
+      } else if (dust) {
+        a = c.alpha * Math.min(1, c.t * 5) * (1 - k) * (1 - 0.4 * k);
+        r = this.tint.r; g = this.tint.g; b = this.tint.b;
       } else if (spray) {
         // Белая вода: плотная у вылета, тает в пыль
         a = c.alpha * Math.min(1, c.t * 8) * (1 - k) * (1 - 0.5 * k);

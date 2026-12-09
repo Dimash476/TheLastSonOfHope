@@ -613,6 +613,47 @@ function drone_(o, t, dur, m, { gain = 0.05, attack = 4, release = 4, cut = 220,
   }
 }
 
+// «Орган» (глава 3 — небо): свои трубы — регистры 16', 8', 4', 2 2/3', 2' синусами и треугольниками,
+// медленная атака трубы, лёгкое тремоло и дыхание мехов (шум воздуха, набухает и опадает вместе с аккордом)
+function organ_(o, t, dur, notes, { gain = 0.04, attack = 1.8, release = 3, cut = 2600, wet = 0.85, breath = 0.5, ranks = 1, pan = 0 } = {}) {
+  const c = o.c, g = c.createGain(), lp = filter(c, 'lowpass', cut, 0.6), trem = c.createOscillator(), tg = c.createGain();
+  envelope(g, t, dur, { attack, peak: gain / Math.sqrt(notes.length), release });
+  trem.frequency.value = 4.6; tg.gain.value = gain * 0.03;
+  trem.connect(tg).connect(g.gain);
+  trem.start(t); trem.stop(t + dur + release + 0.1);
+  let out = g.connect(lp);
+  if (pan) { const p = c.createStereoPanner(); p.pan.value = pan; out = out.connect(p); }
+  out.connect(o.dest(wet));
+  const RANKS = [[0.5, 'sine', 0.55], [1, 'sine', 1], [1, 'triangle', 0.35], [2, 'sine', 0.45], [3, 'sine', 0.18 * ranks], [4, 'sine', 0.2 * ranks]];
+  for (const m of notes) {
+    for (const [r, type, a] of RANKS) {
+      if (!a) continue;
+      const osc = c.createOscillator(), og = c.createGain();
+      osc.type = type; osc.frequency.value = note(m) * r; osc.detune.value = rnd(-4, 4);
+      og.gain.value = a;
+      // Труба «заговаривает» не сразу: верхние регистры чуть позже
+      if (r > 1) { og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(a, t + attack * (0.6 + r * 0.15)); }
+      osc.connect(og).connect(g);
+      osc.start(t); osc.stop(t + dur + release + 0.1);
+    }
+  }
+  if (breath > 0) {
+    const n = c.createBufferSource(), ng = c.createGain(), bp = filter(c, 'bandpass', 1100, 0.5);
+    n.buffer = o.nz; n.loop = true;
+    envelope(ng, t, dur, { attack: attack * 0.7, peak: gain * 0.25 * breath, release: release * 0.6 });
+    n.connect(bp).connect(ng).connect(o.dest(wet));
+    n.start(t); n.stop(t + dur + release + 0.1);
+  }
+}
+
+// Сердце: двойной глухой удар (тук-тук) — суб и мягкий шлепок
+function heart_(o, t, k = 0.3) {
+  for (const [d, a] of [[0, 1], [0.24, 0.7]]) {
+    sub_(o, t + d, k * a, { from: 62, to: 38, decay: 0.32 });
+    burst_(o, t + d, 0.06, { type: 'lowpass', freq: 180, gain: k * a * 0.5, wet: 0.15 });
+  }
+}
+
 // Металлический «тик»: часы, механизм, холод
 function tick_(o, t, k = 0.05, pan = 0) {
   burst(o, t, 0.03, { type: 'highpass', freq: 6000, gain: k, pan, wet: 0.6 });
@@ -672,6 +713,8 @@ const riser = lazy(riser_);
 const drone = lazy(drone_);
 const tick = lazy(tick_);
 const bell = lazy(bell_);
+const organ = lazy(organ_);
+const heart = lazy(heart_);
 
 // ---------------------------------------------------------------- лейтмотивы [нота MIDI | null, доли]
 // Надежда — четыре ноты, просто и открыто: ми — си — до-диез — соль-диез (ми мажор с секстой, без разрешения).
@@ -1373,6 +1416,162 @@ export const CUES = {
       horns(o, 54.2 + 12 * 1.25, HOPE_B, 1.25, { oct: -12, gain: 0.06, open: 1500, shut: 320 });
       choir(o, 56, 30, [52, 56, 59, 64], { gain: 0.03, attack: 3, release: 7, vowel: 'ah', n: 3 });
       steel(o, 58, 30, [64, 71, 76], { gain: 0.03, attack: 3, release: 7, glide: 2 });
+    },
+  },
+  // ---------------------------------------------------------------- глава 3 «Выше неба»
+  // Вышка, полдень: светлая педаль, рояль; рация «удар по корпусу» (marks.hit) — тикающий метроном (часы
+  // в рации, свой ход, не мелодия), низ темнеет. «Я не скажу „иди“» — одна нота струн. Барьер (marks.go) — вдох и удар
+  'c3-tower': {
+    sec: 62, peak: 0.5, marks: { hit: 17, go: 47 },
+    build(o) {
+      drone(o, 0, 18, 40, { gain: 0.016, attack: 4, release: 3, cut: 280, wet: 0.7 });
+      steel(o, 1, 16, [64, 71, 76], { gain: 0.022, attack: 4, release: 4, glide: 2 });
+      [[E, 0], [Amaj, 6], [E, 12]].forEach(([ch, d]) => { piano(o, 2 + d, ch[2] + 12, 0.026, { len: 6, wet: 0.75, pan: 0.2 }); piano(o, 4.5 + d, ch[3] + 12, 0.02, { len: 6, wet: 0.75, pan: -0.2 }); });
+      // Удар: тик то слева, то справа, всё чаще; низ — ми и фа рядом
+      for (let i = 0, t = 17; t < 46; i++) { tick(o, t, 0.045 + i * 0.0012, i % 2 ? 0.35 : -0.35); t += Math.max(0.36, 1.0 - i * 0.012); }
+      drone(o, 17, 30, 40, { gain: 0.03, attack: 3, release: 2, cut: 200, wet: 0.6 });
+      strings(o, 18, 28, [40, 41], { gain: 0.022, attack: 6, release: 2, cut: 900, dark: true, n: 5 });
+      strings(o, 30, 16, [76], { gain: 0.012, attack: 4, release: 2, cut: 4000, trem: 0.25, n: 4 });
+      riser(o, 44, 3, 0.16, { drums: false, choirUp: false });
+      // Барьер: всё срывается в один удар и широкий аккорд струн
+      boom(o, 47, 0.7);
+      sub(o, 47, 0.4, { from: 50, to: 28, decay: 3.5 });
+      strings(o, 47.1, 13, [52, 59, 64, 68], { gain: 0.04, attack: 0.4, release: 4, cut: 3400, n: 5 });
+      section(o, 48, [[64, 2], [71, 6]], 0.9, { gain: 0.05, cut: 3400, n: 6 });
+    },
+  },
+  // Подъём — у игрока: остинато 120 в минуту, которое всё время «поднимается» (струнные ступенями вверх,
+  // как бесконечная лестница), тик-метроном, сердце. Без темы — только давление. Играет, пока он летит
+  'c3-climb': {
+    sec: 110, peak: 0.48, marks: { bpm: 120 },
+    build(o) {
+      const beat = 0.5, bars = Math.floor(108 / (beat * 4));
+      drone(o, 0, 110, 40, { gain: 0.022, attack: 4, release: 4, cut: 240, wet: 0.6 });
+      for (let bar = 0; bar < bars; bar++) {
+        const t0 = bar * beat * 4, k = Math.min(1, 0.45 + bar * 0.012);
+        for (let i = 0; i < 4; i++) tick(o, t0 + i * beat, 0.03 * k, i % 2 ? 0.3 : -0.3);
+        // Восьмые струнных: ми — си, каждые 4 такта на полтона выше, потом снова снизу (не упирается в потолок)
+        const up = (bar >> 2) % 6;
+        for (let i = 0; i < 8; i++) stab(o, t0 + i * beat / 2, (i % 2 ? 59 : 52) + up, beat * 0.4, { gain: 0.02 * k, cut: 1800, pan: i % 2 ? 0.2 : -0.2, wet: 0.45 });
+        if (bar % 2 === 0) heart(o, t0, 0.2 * k);
+        if (bar % 4 === 0) strings(o, t0, beat * 17, [40 + up, 47 + up], { gain: 0.018 * k, attack: 3, release: 2, cut: 900, dark: true, n: 4 });
+        if (bar % 8 === 6) riser(o, t0, beat * 8, 0.06 * k, { drums: false, choirUp: false });
+      }
+      steel(o, 30, 30, [64, 71], { gain: 0.018, attack: 6, release: 6, glide: 2 });
+      steel(o, 70, 30, [66, 73], { gain: 0.02, attack: 6, release: 6, glide: 2 });
+    },
+  },
+  // Предел: иней и сердце, вспышки памяти — колокольчик и обрыв (marks.flash); тишина, только сердце
+  // (marks.silence); звезда теплеет — орган тихо берёт Надежду (marks.warm); космос — Надежда на органе
+  // и струнах во всю ширину (marks.space), без барабанов
+  'c3-limit': {
+    sec: 40, peak: 0.6, marks: { flash: 5, silence: 8, warm: 11, space: 18 },
+    build(o) {
+      strings(o, 0, 8, [76, 77], { gain: 0.012, attack: 2, release: 0.5, cut: 5000, trem: 0.5, n: 4 });
+      drone(o, 0, 8, 40, { gain: 0.025, attack: 1, release: 0.6, cut: 200 });
+      for (let i = 0; i < 6; i++) heart(o, 0.3 + i * 0.95, 0.3 + i * 0.05);
+      shimmer(o, 4.6, 0.6, 0.08, { freq: 6000 });
+      bell(o, 5, 76, 0.08, { wet: 0.95 });
+      // Тишина — сердце сбивается и редеет
+      heart(o, 8.4, 0.4); heart(o, 10.0, 0.3);
+      // Тепло: орган из ниоткуда — ми мажор, потом Надежда четырьмя нотами в верхнем регистре
+      organ(o, 11, 10, [40, 52, 59, 64], { gain: 0.05, attack: 3.5, release: 3, cut: 1800, breath: 0.8 });
+      HOPE4.forEach((m, i) => organ(o, 12.5 + i * 1.3, 1.8, [m + 12], { gain: 0.02, attack: 0.4, release: 1.6, cut: 4000, breath: 0.3, ranks: 0.5 }));
+      // Космос: Надежда — орган и струны, широко
+      sub(o, 18, 0.25, { from: 40, to: 28, decay: 6 });
+      organ(o, 18, 20, [28, 40, 52, 56, 59, 64], { gain: 0.08, attack: 2, release: 6, cut: 2600, breath: 1 });
+      section(o, 18.5, HOPE, 1.4, { gain: 0.055, cut: 3600, n: 6 });
+      organ(o, 18.5, 20, [76, 83], { gain: 0.015, attack: 5, release: 6, cut: 5000, breath: 0.2 });
+      strings(o, 19, 20, [52, 56, 59, 64, 68], { gain: 0.04, attack: 3, release: 7, cut: 3200, n: 5 });
+      steel(o, 22, 16, [64, 71, 76], { gain: 0.03, attack: 3, release: 6, glide: 2 });
+      choir(o, 24, 14, [52, 59, 64], { gain: 0.02, attack: 4, release: 6, vowel: 'oo', n: 3 });
+    },
+  },
+  // Щит: капсула входит в атмосферу. Ансамбль барабанов 3+3+2, низкая медь, хор; бесконечный подъём
+  // струн; на пике (marks.peak) — две ноты Надежды у меди сквозь шум
+  'c3-orbit': {
+    sec: 26, peak: 0.85, marks: { peak: 12 },
+    build(o) {
+      const beat = 0.42;
+      for (let b = 0; b < 56; b++) {
+        const t = 0.5 + b * beat / 2, k = Math.min(1, 0.4 + b * 0.012);
+        if (PAT[b % 8]) taiko(o, t, 0.28 * k, { size: 0.9, players: 3, decay: 1.3, wet: 0.6 });
+      }
+      roll(o, 9, 3, 0.1, 0.4, { rate0: 8, rate1: 24, size: 1.2, players: 2, snares: false });
+      drone(o, 0, 26, 28, { gain: 0.05, attack: 1.5, release: 4, cut: 180 });
+      horns(o, 1, [[40, 4], [41, 4], [40, 4]], 1, { oct: -12, gain: 0.07, low: true, open: 700, shut: 220 });
+      for (let i = 0; i < 4; i++) strings(o, 1 + i * 2.8, 3.4, [52 + i * 2, 59 + i * 2], { gain: 0.028 + i * 0.006, attack: 1.2, release: 1, cut: 2400 + i * 400, trem: 0.4, n: 5 });
+      choir(o, 4, 18, [40, 47, 52], { gain: 0.03, attack: 3, release: 5, vowel: 'oh', n: 3 });
+      riser(o, 9, 3, 0.2, { drums: true, choirUp: true });
+      boom(o, 12, 1);
+      sub(o, 12, 0.6, { from: 48, to: 26, decay: 5 });
+      horns(o, 12.2, [[64, 2], [71, 7]], 1, { oct: -12, gain: 0.11, open: 2200, shut: 400, cresc: 0.4 });
+      strings(o, 12.1, 13, [52, 56, 59, 64], { gain: 0.05, attack: 0.5, release: 5, cut: 3600, n: 6 });
+      organ(o, 12.2, 12, [28, 40, 52], { gain: 0.05, attack: 1, release: 5, cut: 1500, breath: 0.6 });
+    },
+  },
+  // Парашюты и вода: напряжение отпускает. Купол (начало) — струны выдыхают, рояль; на воде Сэм (marks.sam)
+  // — колыбельная у рояля, и тихая Надежда в конце (marks.talk)
+  'c3-fire': {
+    sec: 48, peak: 0.45, marks: { sam: 14, talk: 26 },
+    build(o) {
+      strings(o, 0, 14, [52, 56, 59, 64], { gain: 0.035, attack: 0.3, release: 5, cut: 3000, n: 5 });
+      steel(o, 0.5, 16, [64, 71, 76], { gain: 0.03, attack: 2, release: 5, glide: 1.5 });
+      sub(o, 0, 0.2, { from: 44, to: 30, decay: 4 });
+      drone(o, 4, 44, 40, { gain: 0.018, attack: 5, release: 5, cut: 260, wet: 0.7 });
+      LULLABY_A.reduce((b, [m, len]) => { if (m !== null) piano(o, 14 + b * 0.9, m + 12, 0.035, { len: 6, wet: 0.8, pan: -0.1 }); return b + len; }, 0);
+      strings(o, 14, 14, [45, 52, 57, 61], { gain: 0.016, attack: 4, release: 4, cut: 1500, n: 4 });
+      strings(o, 26, 20, [52, 56, 59], { gain: 0.018, attack: 4, release: 5, cut: 1700, n: 4 });
+      HOPE4.forEach((m, i) => piano(o, 30 + i * 1.6, m + 12, 0.035, { len: 7, wet: 0.8, pan: 0.15 }));
+      organ(o, 32, 14, [52, 59, 64], { gain: 0.02, attack: 4, release: 5, cut: 1600, breath: 0.4 });
+    },
+  },
+  // Луна: почти тишина. Тихий орган и одно фортепиано, далеко. Земля в ладони (начало) — Надежда по нотам,
+  // медленно; искра (marks.spark) — три удара высоких колокольчиков в такт пульсу
+  'c3-moon': {
+    sec: 64, peak: 0.36, marks: { spark: 22 },
+    build(o) {
+      organ(o, 0, 60, [40, 52, 59], { gain: 0.03, attack: 6, release: 6, cut: 1100, breath: 0.5 });
+      HOPE4.forEach((m, i) => piano(o, 3 + i * 2.6, m + 12, 0.04, { len: 8, wet: 0.9 }));
+      piano(o, 14, 64 + 24, 0.02, { len: 8, wet: 0.95, pan: 0.3 });
+      for (let i = 0; i < 3; i++) bell(o, 22 + i * 1.3, 83, 0.05, { wet: 0.95, pan: 0.2 });
+      steel(o, 26, 26, [64, 71, 76], { gain: 0.02, attack: 6, release: 6, glide: 2 });
+      HOPE.reduce((b, [m, len]) => { organ(o, 34 + b * 1.5, len * 1.5, [m + 12], { gain: 0.014, attack: 0.8, release: 2, cut: 3800, breath: 0.2, ranks: 0.4 }); return b + len; }, 0);
+    },
+  },
+  // Дно: глухой низ, хор «у»; обломки поют (marks.hum) — три ноты колыбельной стеклом и колоколом;
+  // вспышка памяти (marks.palm) — голос Илиры одной нотой, обрывается
+  'c3-deep': {
+    sec: 34, peak: 0.45, marks: { hum: 12, palm: 23 },
+    build(o) {
+      drone(o, 0, 34, 28, { gain: 0.04, attack: 3, release: 4, cut: 160, wet: 0.8 });
+      choir(o, 2, 30, [40, 47], { gain: 0.02, attack: 5, release: 5, vowel: 'oo', n: 3 });
+      [[64, 0], [67, 1.4], [71, 2.4]].forEach(([m, d]) => { bell(o, 12 + d, m + 12, 0.06, { wet: 0.95 }); steel(o, 12 + d, 9 - d, [m], { gain: 0.02, attack: 0.6, release: 5, glide: 0.4 }); });
+      organ(o, 15, 18, [40, 52, 55, 59], { gain: 0.03, attack: 3, release: 5, cut: 1200, breath: 0.6 });
+      voice(o, 23, [[64, 1.4]], 1, { gain: 0.05, wet: 0.9 });
+    },
+  },
+  // Гора: перекрёстный монтаж на остинато, которое сжимается (каждая склейка — удар), сердце; раскол
+  // (marks.split) — обрыв: суб, хор вниз, тишина; он выныривает (marks.xarg) — тема Ксарга целиком,
+  // два низких тона меди, как шаг, без разрешения
+  'c3-rift': {
+    sec: 30, peak: 0.9, marks: { split: 9.3, xarg: 15 },
+    build(o) {
+      const cuts = [0, 1.6, 3.0, 4.3, 5.3, 6.2, 7.4, 8.0, 8.55, 8.95];
+      cuts.forEach((t, i) => { taiko(o, t, 0.16 + i * 0.03, { size: 0.8, players: 2, decay: 1, wet: 0.55 }); heart(o, t + 0.05, 0.15 + i * 0.02); });
+      for (let t = 0, i = 0; t < 9.2; i++) { tick(o, t, 0.035 + i * 0.002, i % 2 ? 0.3 : -0.3); t += Math.max(0.12, 0.5 - i * 0.012); }
+      strings(o, 0, 9.3, [40, 41, 46], { gain: 0.03, attack: 3, release: 0.15, cut: 1400, dark: true, trem: 0.5, n: 5 });
+      riser(o, 6.3, 3, 0.22, { drums: true, choirUp: true });
+      // Раскол
+      boom(o, 9.3, 1);
+      sub(o, 9.3, 0.8, { from: 40, to: 22, decay: 7 });
+      choir(o, 9.4, 5, [40, 34], { gain: 0.04, attack: 0.2, release: 4, vowel: 'oh', n: 3 });
+      drone(o, 10, 20, 28, { gain: 0.035, attack: 2, release: 5, cut: 140, wet: 0.8 });
+      // Тема Ксарга — шагом
+      horns(o, 15, XARG, 1.6, { oct: -12, gain: 0.12, low: true, open: 600, shut: 180, drive: 2 });
+      strings(o, 15.2, 12, [28, 34], { gain: 0.025, attack: 1, release: 6, cut: 500, dark: true, n: 4 });
+      taiko(o, 15, 0.3, { size: 1.4, players: 4, decay: 3, wet: 0.85 });
+      taiko(o, 15 + 3.7 * 1.6, 0.3, { size: 1.4, players: 4, decay: 3, wet: 0.85 });
     },
   },
 };

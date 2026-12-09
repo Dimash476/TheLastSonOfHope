@@ -19,7 +19,7 @@ import { KinFactory } from '../boss/kinmodel.js';
 
 const RADIO_DELAY = 6;    // с: через сколько после конца главы звучит зов
 // Что герою уже можно — по главам, к Вторжению (глава 5) открыто всё (docs/story.md, раздел 2).
-// gear — старшая ступень без Shift, boost — Shift, shiftGear — старшая ступень с Shift (3 — +E/Q/F, без R и Tab),
+// gear — старшая ступень без Shift, boost — Shift, shiftGear — старшая ступень с Shift (1 — +E, 2 — +Q, 3 — +F, без R и Tab),
 // interact — действия на E, grab — захват R, powers — удары, X, F, J, лазер, дыхание, boostPowers — Z+ЛКМ и Y+ЛКМ,
 // combos — цифра + ЛКМ, uneasy — неуют в космосе (выше 20–30 км — обморок, unease.js)
 const LADDER = [
@@ -261,6 +261,8 @@ export class Campaign {
     (this._camPrev ||= cp.clone()).copy(cp);
     this.beacon.update(dt, this.camera);
     if (this.stage?.on) this.stage.update(dt, this.camera);
+    // Глава — поверх мира перед кадром (после окружения: туман под водой, Земля в небе Луны)
+    if (this.active) this.chapter?.run?.render?.(this, dt);
     this.lights.update(this.camera);
     this.score.setPaused(!!paused);
     const B = this.bokeh, F = this.scene.focus;
