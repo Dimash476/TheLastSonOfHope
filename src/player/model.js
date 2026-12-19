@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { smoothstep, lerp, clamp } from '../utils.js';
-import { loadSkinnedHero } from './skinned.js';
-import { Cape } from './cape.js';
+import { loadSkinnedHero, boneShortName } from './skinned.js';
+import { Cape, CAPE_W, YOKE } from './cape.js';
 
 // Процедурная модель героя (собственный образ) + процедурная анимация.
 // Модель смотрит вдоль +Z, ступни в начале координат. Правая сторона персонажа — это -X.
@@ -458,7 +458,6 @@ export function whirlPose(center, a, R, tilt, outC, victimQ, holderQ) {
   blowQuat(holderQ, _wr, -0.22);
 }
 
-const _pivot = new THREE.Vector3();
 
 // Облики героя: число для шейдера костюма (uCivil) и плащ (у спасателя и у боди плаща нет — noCape, его прячет камера)
 export const SKINS = {
@@ -467,6 +466,161 @@ export const SKINS = {
   xarron: { code: 2, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.03, 0.022, 0.014], title: 'Тёмная форма Ксаррона' },
   bodysuit: { code: 3, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.012, 0.012, 0.015], noCape: true, title: 'Боди Ксаррона' },
 };
+
+const _cv = new THREE.Vector3();
+const _skB = new THREE.Vector3();
+const _skT = new THREE.Vector3();
+const _skM = new THREE.Matrix4();
+const _capeB = new THREE.Vector3();
+const CAPE_TORSO = new Set(['Hips', 'Spine', 'Spine1', 'Spine2', 'LeftShoulder', 'RightShoulder']);
+const CAPE_RAY = new Set([...CAPE_TORSO, 'Neck', 'LeftArm', 'RightArm']);
+const CAPE_LIMBS = [['LeftUpLeg', 'LeftLeg'], ['LeftLeg', 'LeftFoot'], ['RightUpLeg', 'RightLeg'], ['RightLeg', 'RightFoot'],
+  ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand']];
+const CAPE_SPH = 0.11;   // сферы торса: радиус и шаг сетки, по которой они набраны
+
+// Скиннинг вершины vi (исходные координаты v) сразу в оси модели: кость — произведением локальных матриц
+// до группы, без мировых. На картах планет модель в миллиардах метров от нуля, и через мир кожа теряла
+// точность (кокетка скакала ступеньками по четверти метра). rel — кэш матриц костей на один расчёт
+function skinLocal(group, mesh, vi, v, out, rel) {
+  const geo = mesh.geometry, SI = geo.attributes.skinIndex, SW = geo.attributes.skinWeight, sk = mesh.skeleton;
+  _skB.copy(v).applyMatrix4(mesh.bindMatrix);
+  out.set(0, 0, 0);
+  for (let c = 0; c < 4; c++) {
+    const wt = SW.getComponent(vi, c);
+    if (!wt) continue;
+    const bone = sk.bones[SI.getComponent(vi, c)];
+    let m = rel.get(bone);
+    if (!m) {
+      m = bone.matrix.clone();
+      for (let o = bone.parent; o && o !== group; o = o.parent) m.premultiply(o.matrix);
+      rel.set(bone, m);
+    }
+    out.addScaledVector(_skT.copy(_skB).applyMatrix4(_skM.multiplyMatrices(m, sk.boneInverses[SI.getComponent(vi, c)])), wt);
+  }
+  return out;
+}
+
+// Плащ к телу (один раз, в той позе, что есть). Кожа — все сетки со скелетом (у Ксарга поверх тела латы):
+// кокетка — лучами по облаку вершин (сверху на плечи, затем сзади на лопатки), каждая точка держится
+// за свою вершину с её весами костей; торс — сферы, вписанные в кожу изнутри; руки и ноги — капсулы
+function fitCape(model) {
+  if (!model.skinned) return null;
+  const meshes = [];
+  model.group.traverse((o) => { if (o.isSkinnedMesh && o.geometry.attributes.normal && o.geometry.attributes.skinIndex) meshes.push(o); });
+  if (!meshes.length) return null;
+  const G = model.group, rel = new Map();
+  const pts = [];   // { mesh, vi, bone, p, n } — p, n в осях модели в нынешней позе
+  const v = new THREE.Vector3(), w = new THREE.Vector3();
+  const limbBones = new Set(CAPE_LIMBS.map((l) => l[0]));
+  for (const mesh of meshes) {
+    const g = mesh.geometry, P = g.attributes.position, Nn = g.attributes.normal, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+    const names = mesh.skeleton.bones.map((b) => boneShortName(b.name));
+    for (let i = 0; i < P.count; i++) {
+      let bi = 0, bw = -1;
+      for (let c = 0; c < 4; c++) { const wt = SW.getComponent(i, c); if (wt > bw) { bw = wt; bi = SI.getComponent(i, c); } }
+      const bone = names[bi];
+      if (!CAPE_RAY.has(bone) && !limbBones.has(bone)) continue;
+      v.fromBufferAttribute(P, i);
+      w.fromBufferAttribute(Nn, i).multiplyScalar(0.01).add(v);
+      skinLocal(G, mesh, i, _cv.copy(v), v, rel);
+      skinLocal(G, mesh, i, _cv.copy(w), w, rel);
+      if (!(v.lengthSq() < 9)) continue;   // вершина не там, где персонаж (вырожденный скиннинг)
+      pts.push({ mesh, vi: i, bone, p: v.clone(), n: w.sub(v).normalize().clone() });
+    }
+  }
+  if (!pts.length) return null;
+  // Точка в осях модели → та же точка в исходных координатах вершины (через линейную часть её скиннинга)
+  const toBind = (q, target) => {
+    const b0 = new THREE.Vector3().fromBufferAttribute(q.mesh.geometry.attributes.position, q.vi);
+    const sk = (x, y, z) => skinLocal(G, q.mesh, q.vi, _cv.set(b0.x + x, b0.y + y, b0.z + z), new THREE.Vector3(), rel);
+    const o = sk(0, 0, 0), e = 0.05;
+    const cols = [sk(e, 0, 0), sk(0, e, 0), sk(0, 0, e)].map((c) => c.sub(o).divideScalar(e));
+    const A = new THREE.Matrix3().set(
+      cols[0].x, cols[1].x, cols[2].x,
+      cols[0].y, cols[1].y, cols[2].y,
+      cols[0].z, cols[1].z, cols[2].z);
+    const d = target.clone().sub(o).applyMatrix3(A.invert());
+    return [b0.x + d.x, b0.y + d.y, b0.z + d.z];
+  };
+  // Луч по облаку вершин: ближайшая к началу вершина в 2,2 см от луча, повёрнутая к нему лицом
+  const cast = (o, d) => {
+    let best = null, bt = Infinity;
+    for (const q of pts) {
+      if (!CAPE_RAY.has(q.bone) || q.n.dot(d) > 0.1) continue;
+      v.copy(q.p).sub(o);
+      const t = v.dot(d);
+      if (t <= 0 || t >= bt) continue;
+      if (v.addScaledVector(d, -t).lengthSq() < 0.022 * 0.022) { bt = t; best = q; }
+    }
+    return best && { q: best, t: bt };
+  };
+  const cq = model.rigQuat('chest');
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cq), back = new THREE.Vector3(0, 0, -1).applyQuaternion(cq);
+  const bp = (n) => model.bonePos(n, new THREE.Vector3());
+  const neck = bp('Neck'), sL = bp('LeftArm'), sR = bp('RightArm');
+  const side = sL.clone().sub(sR);
+  const halfW = side.length() * 0.5 * 0.97;
+  side.normalize();
+  // Кокетка: верхний ряд — сверху на трапеции и плечи (на плечах чуть впереди — спереди видно, как ткань лежит
+  // на них; за шеей — ниже, на спине), второй — на 6,5 см ниже, сзади
+  const yoke = [], row0 = [];
+  for (let x = 0; x < CAPE_W; x++) {
+    const s = 1 - 2 * x / (CAPE_W - 1);
+    const o = neck.clone().addScaledVector(side, s * halfW).addScaledVector(back, -0.01 + 0.105 * (1 - s * s)).addScaledVector(up, 0.4);
+    const d = up.clone().negate();
+    const hit = cast(o, d);
+    const p = hit ? o.clone().addScaledVector(d, hit.t - 0.012) : o.clone().addScaledVector(up, -0.36);
+    row0.push(p);
+    yoke.push({ hit, p });
+  }
+  for (let x = 0; x < CAPE_W && YOKE > 1; x++) {
+    const o = row0[x].clone().addScaledVector(back, 0.4).addScaledVector(up, -0.065);
+    const d = back.clone().negate();
+    const hit = cast(o, d);
+    yoke.push({ hit, p: hit ? o.clone().addScaledVector(d, hit.t - 0.012) : row0[x].clone().addScaledVector(up, -0.065).addScaledVector(back, 0.03) });
+  }
+  const skinAt = (y) => skinLocal(G, y.mesh, y.vi, _cv.fromArray(y.b), new THREE.Vector3(), rel);
+  // Промах луча — точка держится за ближайшую вершину торса; вершина с вырожденным скиннингом
+  // (у персон скрытые части) не держит — тогда следующая по близости
+  const holds = (y, q) => { y.mesh = q.mesh; y.vi = q.vi; y.b = toBind(q, y.p); return skinAt(y).distanceTo(y.p) < 0.005; };
+  for (const y of yoke) {
+    if (y.hit && holds(y, y.hit.q)) continue;
+    const near = pts.filter((c) => CAPE_RAY.has(c.bone)).sort((a, b) => a.p.distanceToSquared(y.p) - b.p.distanceToSquared(y.p));
+    for (let i = 0; i < Math.min(near.length, 24) && !holds(y, near[i]); i++);
+  }
+  // Торс — сферы, вписанные в кожу изнутри, по одной на ячейку сетки
+  const cells = new Set(), spheres = [];
+  for (const q of pts) {
+    if (!CAPE_TORSO.has(q.bone)) continue;
+    const key = [q.p.x, q.p.y, q.p.z].map((c) => Math.floor(c / CAPE_SPH)).join();
+    if (cells.has(key) || spheres.length >= 256) continue;
+    const c = q.p.clone().addScaledVector(q.n, -CAPE_SPH);
+    const s = { mesh: q.mesh, vi: q.vi, r: CAPE_SPH, b: toBind(q, c) };
+    // Вершина с вырожденным скиннингом (у персон бывают) даёт сферу за сотни метров — такую пропускаем
+    if (!(skinAt(s).distanceTo(c) < 0.01)) continue;
+    cells.add(key);
+    spheres.push(s);
+  }
+  // Руки и ноги — капсулы по костям, радиус — по коже вокруг кости
+  const caps = CAPE_LIMBS.map(([a, b]) => {
+    const A = bp(a), B = bp(b), ab = B.clone().sub(A), L2 = ab.lengthSq() || 1;
+    const ds = [];
+    for (const q of pts) {
+      if (q.bone !== a) continue;
+      const t = clamp(v.copy(q.p).sub(A).dot(ab) / L2, 0, 1);
+      ds.push(v.copy(A).addScaledVector(ab, t).distanceTo(q.p));
+    }
+    ds.sort((x, y) => x - y);
+    return { a, b, r: ds.length ? ds[Math.floor(ds.length * 0.6)] : 0.08 };
+  });
+  // Длина без подсказки — от кокетки до щиколоток
+  const c1 = yoke.slice(-CAPE_W).reduce((s, y) => s.add(y.p), new THREE.Vector3()).divideScalar(CAPE_W);
+  const feet = bp('LeftFoot').add(bp('RightFoot')).multiplyScalar(0.5);
+  // Сразу после загрузки кости бывают ещё не в позе — тогда подгонка выходит нелепой: пробуем в следующем кадре
+  const yokeOk = yoke.every((y) => skinAt(y).distanceTo(y.p) < 0.01) && c1.distanceTo(neck) < 0.5;
+  if (!yokeOk) return undefined;
+  return { yoke, spheres, caps, length: c1.distanceTo(feet) + 0.3 };
+}
 
 export class HeroModel {
   // opts.external: только риг и анимация — тело подключает тот, кто создал модель (см. boss/kinmodel.js)
@@ -544,46 +698,42 @@ export class HeroModel {
     return this.group.worldToLocal(out);
   }
 
-  // gravity, wind — ускорения в локальных координатах модели; onGround — стоим ли на земле
-  // frameRot — поворот тела за кадр (старая → новая система), для инерции ткани
-  updateCape(dt, gravity, wind, onGround = false, frameRot = null) {
-    if (!this.cape) return;
-    if (frameRot) this.cape.applyFrameRotation(frameRot, _pivot.copy(this.group.position).negate());
-    this.cape.floorY = onGround ? 0.03 : null;
-    this.group.updateMatrixWorld(true);
-    const back = new THREE.Vector3(0, 0, -1).applyQuaternion(this.rigQuat('chest'));
-    // Крепление — на самом верху плеч (над трапецией), чуть позади: ткань лежит на плечах
-    // и спадает за спину, поэтому самого крепления не видно
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.rigQuat('chest'));
-    const aL = this.bonePos('LeftShoulder', new THREE.Vector3()).addScaledVector(back, 0.045).addScaledVector(up, 0.075);
-    const aR = this.bonePos('RightShoulder', new THREE.Vector3()).addScaledVector(back, 0.045).addScaledVector(up, 0.075);
-    aL.x += 0.19; aR.x -= 0.19; // плащ шире плеч
-    const c = this.cape.colliders;
-    c.length = 0;
-    // Тело с запасом на толщину ткани: спина, лопатки, поясница, ягодицы, шея
-    const sp2 = this.bonePos('Spine2', new THREE.Vector3()), hips = this.bonePos('Hips', new THREE.Vector3());
-    const sideV = new THREE.Vector3(1, 0, 0).applyQuaternion(this.rigQuat('chest'));
-    c.push({ c: sp2, r: 0.22 });
-    for (const s of [-1, 1]) c.push({ c: sp2.clone().addScaledVector(sideV, 0.1 * s).addScaledVector(back, 0.05).addScaledVector(up, 0.03), r: 0.15 });
-    c.push({ c: this.bonePos('Neck', new THREE.Vector3()), r: 0.1 });
-    const hipsBack = new THREE.Vector3(0, 0, -1).applyQuaternion(this.rigQuat('pelvis'));
-    for (const s of [-1, 1]) c.push({ c: hips.clone().add(new THREE.Vector3(0.09 * s, -0.09, 0)).addScaledVector(hipsBack, 0.06), r: 0.14 });
-    // Дельты: ткань ложится на плечи, а не проваливается в них
-    c.push({ c: this.bonePos('LeftArm', new THREE.Vector3()).addScaledVector(up, 0.02), r: 0.085 });
-    c.push({ c: this.bonePos('RightArm', new THREE.Vector3()).addScaledVector(up, 0.02), r: 0.085 });
-    c.push({ c: this.bonePos('Spine', new THREE.Vector3()), r: 0.2 });
-    c.push({ c: hips, r: 0.21 });
-    // Руки и ноги — капсулами вдоль костей: при согнутом колене голень не протыкает ткань
-    const cap = this.cape.capsules;
-    cap.length = 0;
-    const seg = (a, b, r) => cap.push({ a: this.bonePos(a, new THREE.Vector3()), b: this.bonePos(b, new THREE.Vector3()), r });
-    for (const s of ['Left', 'Right']) {
-      seg(s + 'UpLeg', s + 'Leg', 0.13);
-      seg(s + 'Leg', s + 'Foot', 0.1);
-      seg(s + 'Arm', s + 'ForeArm', 0.085);
+  // gravity — тяжесть и инерция (м/с²), wind — поток воздуха относительно тела (м/с), оба в осях модели;
+  // onGround — стоим ли на земле. Кокетка и тело для ткани берутся с кожи модели (fitCape)
+  updateCape(dt, gravity, wind, onGround = false) {
+    const cape = this.cape;
+    if (!cape) return;
+    this.group.updateWorldMatrix(true, true);   // локальные матрицы костей — в нынешней позе
+    if (this.capeFit === undefined) this.capeFit = fitCape(this);
+    const f = this.capeFit;
+    if (!f) return;   // undefined — подгонка не удалась, повторим в следующем кадре; null — тела нет
+    this.capeSkin(f);
+    if (cape.length === null) cape.length = f.length;
+    cape.floorY = onGround ? 0.03 : null;
+    cape.update(dt, gravity, wind, _capeB.set(0, 0, -1).applyQuaternion(this.rigQuat('chest')));
+  }
+
+  // Кокетка, сферы и капсулы тела для ткани — с кожи в нынешней позе, в осях модели
+  capeSkin(f) {
+    const cape = this.cape;
+    // Точка кожи: исходные координаты b через скиннинг вершины vi → оси модели
+    const rel = new Map(), out = new THREE.Vector3();
+    const skin = (p) => skinLocal(this.group, p.mesh, p.vi, _cv.fromArray(p.b), out, rel);
+    for (let k = 0; k < f.yoke.length; k++) skin(f.yoke[k]).toArray(cape.yoke, k * 3);
+    const S = cape.spheres;
+    cape.nSph = f.spheres.length;
+    for (let k = 0; k < f.spheres.length; k++) {
+      skin(f.spheres[k]).toArray(S, k * 4);
+      S[k * 4 + 3] = f.spheres[k].r;
     }
-    // Спина у таза: в изогнутой позе (отброс, удар) ниже поясницы «за спиной» — за тазом, а не за грудью
-    this.cape.update(dt, aL, aR, gravity, wind, back, hipsBack, hips.clone().addScaledVector(hipsBack, 0.08));
+    const C = cape.caps;
+    cape.nCap = f.caps.length;
+    for (let k = 0; k < f.caps.length; k++) {
+      const c = f.caps[k];
+      this.bonePos(c.a, _cv).toArray(C, k * 7);
+      this.bonePos(c.b, _cv).toArray(C, k * 7 + 3);
+      C[k * 7 + 6] = c.r;
+    }
   }
 
   rigQuat(name) {

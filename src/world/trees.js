@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { HALF, BLOCK, blockTypes, BIG_PARK, POND, PLANE_HALF, forestMask, groundHeight, fbm, parkPathDist, bigParkPaths, bigParkPathDist, PARK_RING, MEGA_SITES } from './layout.js';
+import { HALF, BLOCK, blockTypes, BIG_PARK, POND, PLANE_HALF, forestMask, groundHeight, fbm, parkPathDist, bigParkPaths, bigParkPathDist, PARK_RING, MEGA_SITES, cityD } from './layout.js';
 
 const CELL = 60;
 const CHUNK = 500;      // крупные участки — меньше вызовов отрисовки
 const VIEW = 900;      // дальше деревья не рисуем
 const FOREST_CHUNK = 1200;
 const FOREST_VIEW = 1900; // лес на холмах виден дальше
-const FOREST_R = 9000;
+const FOREST_R = 11000;
 const LOD_NEAR = 350;    // ближе — подробные деревья, дальше — упрощённые (на глаз не отличить)
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -113,7 +113,7 @@ export class Trees {
     // Леса на холмах вокруг города
     const step = 30;
     for (let x = -FOREST_R; x <= FOREST_R; x += step) for (let z = -FOREST_R; z <= FOREST_R; z += step) {
-      if (Math.max(Math.abs(x), Math.abs(z)) < PLANE_HALF + 150) continue;
+      if (cityD(x, z) < PLANE_HALF + 150) continue;
       const px = x + (rnd() - 0.5) * step, pz = z + (rnd() - 0.5) * step;
       const y = groundHeight(px, pz);
       if (rnd() > forestMask(px, pz, y)) continue;

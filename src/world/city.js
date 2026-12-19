@@ -2,20 +2,28 @@ import * as THREE from 'three';
 import { CITY, WORLD, DEBRIS } from '../config.js';
 import { mulberry32, clamp, lerp } from '../utils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { makeShapeGeometries, createShapeMaterial, addGeometricBlock, addMegaLandmark, addTvTower } from './landmarks.js';
-import { MEGA_SITES, DISTRICTS, inSleeper, inCampus, riverZAt, riverHWAt } from './layout.js';
+import { makeShapeGeometries, createShapeMaterial, addGeometricBlock, addSkyTower, addMegaLandmark, addTvTower } from './landmarks.js';
+import { MEGA_SITES, DISTRICTS, inSleeper, inCampus, riverZAt, riverHWAt, EAST, cityShape, URBAN_K, styleAt } from './layout.js';
 
 import { BLOCK, HALF, blockTypes, isBridgeRoad, RIVER_Z, RIVER_HALF_W, TOWNS, groundHeight, skylineAt, inOldTown, LANDMARK, QUAY_X, blockAt, BEACH, PIER, pierDeckY, beachHeight } from './layout.js';
 
+// Тип фасада шейдер узнаёт по цвету: синий перевес (b/r > 1,12) — стекло, красный (r/g > 1,25) — кирпич.
+// Новые цвета подбирать с оглядкой на эти пороги
 const PALETTE = [
   0xc9bba3, 0xb5a58c, 0xd8d2c4, // бетон / песчаник
   0x8f9aa6, 0x6f7f91,           // серые
   0x7d93ad, 0x5a7896, 0x40566e, // стеклянные синие
-  0x9c5b45, 0x8a4f3c,           // кирпич
-  0xe8e4dc,                     // белый
+  0x9c5b45, 0x8a4f3c, 0xb0563c, // кирпич
+  0xe8e4dc, 0xf2efe8,           // белый
+  0xe6d3a8, 0xc9a26b,           // кремовый, охра
+  0xa9b59a, 0x7f9c9a,           // шалфей, серо-бирюзовый
+  0xc99a8e, 0x4c4f55,           // пыльная роза, графит
 ];
 const GLASS = new Set([0x7d93ad, 0x5a7896, 0x40566e]);
-const TOWER_GLASS = [...GLASS];
+// Отдельные башни: синее, голубое, изумрудное и тёмное стекло
+const TOWER_GLASS = [...GLASS, 0x8fb4c8, 0x5f9e95, 0x6d8fb8, 0x3c5a7a];
+// Верхушки башен: золото, медь с патиной, тёмная бронза, белый камень
+const CROWN_PALETTE = [0xc9a54a, 0xd8b65a, 0x7fa28a, 0x6e9a86, 0x4a3a30, 0xe8e0cf];
 const HOUSE_PALETTE = [0xe9dcc4, 0xd7c3a3, 0xc9d3d8, 0xe6d2b5, 0xb9c4a8, 0xd9b8a0, 0xf0ece4];
 const ROOF_PALETTE = [0x7a3b2e, 0x5d4a3f, 0x3e464f, 0x6b5a4a, 0x8a4a36];
 const OLD_PALETTE = [0x9c5b45, 0x8a4f3c, 0xa86a50, 0x7e4636, 0x94503a, 0xc9bba3, 0xd6c6a6];
@@ -25,10 +33,21 @@ const CONTAINER_PALETTE = [0xa8402e, 0x2f5f8f, 0xc77a2a, 0x3d7a4a, 0xd8d4c8, 0x8
 const PANEL_PALETTE = [0xd9d2c3, 0xcfd3d6, 0xe3cdb4, 0xbfcab9, 0xd8d8d0, 0xc9bfd0, 0xe6dcc0];
 const STUCCO_PALETTE = [0xd9c7a8, 0xc9b49a, 0xe3d9c6, 0xb7a58e, 0xcfc4b3, 0xa9b4b9, 0xd6b8a0, 0xbfae95];
 const CAMPUS_PALETTE = [0x9c5b45, 0x8a4f3c, 0xa86a50, 0xd6c6a6, 0xc9b48f];
+// Нью-йоркские башни: известняк, песчаник, бурый и красный кирпич, тёмная бронза
+const DECO_PALETTE = [0xcdbb9c, 0xb9a688, 0xd9ccb3, 0x9c6a52, 0x8a5a44, 0x7a6556, 0xa48f74, 0x6b5a4c,
+  0xe8e0cf, 0xd6c28e, 0x5e4234, 0xa0503a, 0xb86a4e, 0x3f3a38];   // белая терракота, золотистый известняк, бурый камень, кирпич, чёрный гранит
+// «Футура»: светлое и тёмное стекло с голубым, бирюзовым и золотым отливом
+const FUTURE_GLASS = [0x8fb4c8, 0x9cc6d6, 0x6aa0b0, 0xa8c8d8, 0x7fb0c0, 0x5a8fa6, 0xb7cfd6, 0xa6d0d8, 0x6fb7a8, 0x5c84c4];
+// ...и белые башни-«скульптуры» с панелями
+const FUTURE_WHITE = [0xf0f2f2, 0xe4e8ea, 0xd8dcd8];
+// Калифорния: светлая штукатурка и черепица
+const CAL_PALETTE = [0xf0e6d2, 0xe9d8bc, 0xf4efe6, 0xe2cfae, 0xd9c3a0, 0xeee2cc, 0xcfd8d6,
+  0xf2c9a8, 0xeec1c0, 0xcfe3cf, 0xf3e2a6, 0xecc3a8, 0xd9cfe3, 0xe8d4e0];   // пастель: персик, розовый, мята, лимон, лаванда
+const CAL_ROOFS = [0xb5562e, 0xc0643a, 0xa94b2a, 0x9c4426, 0xb86a40];
 
 const CELL = 50;  // ячейка пространственной сетки
-const CHUNK = 800;  // участок, рисуемый одним вызовом на материал (крупнее — меньше вызовов)
-const ATTACH_CHUNK = 400; // детали на зданиях: скрываются по расстоянию, участки мельче
+const CHUNK = 1600;  // участок, рисуемый одним вызовом на материал (крупнее — меньше вызовов)
+const ATTACH_CHUNK = 800; // детали на зданиях: скрываются по расстоянию, участки мельче
 const _m = new THREE.Matrix4();
 const _m2 = new THREE.Matrix4();
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -98,14 +117,19 @@ export class City {
         else if (inSleeper(cx, cz)) this.fillSleeperBlock(bx, bz, rnd);
         else if (inOldTown(cx, cz)) this.fillOldTownBlock(bx, bz, rnd);
         // Там, где нет высоток, — иногда квартал-площадь с необычной постройкой
-        else if (skylineAt(cx, cz) < 0.22 && rndShape() < 0.08) addGeometricBlock(this, bx, bz, rndShape);
+        // (реже, чем раньше: город не должен выглядеть набором случайных фигур)
+        else if (skylineAt(cx, cz) < 0.22 && rndShape() < 0.04) addGeometricBlock(this, bx, bz, rndShape);
+        // Среди небоскрёбов — башни другой формы: круглые, витые, «пули»
+        else if (skylineAt(cx, cz) > 0.5 && styleAt(cx, cz) !== 'deco' && rndShape() < 0.08) {
+          const H = lerp(CITY.baseHeight, CITY.maxHeight, skylineAt(cx, cz)) * (0.8 + rndShape() * 0.4);
+          addSkyTower(this, bx, bz, rndShape, Math.max(120, H));
+        }
         // Средний пояс: часть кварталов — сплошной периметр домов вокруг двора
         else if (skylineAt(cx, cz) < 0.12 && rndShape() < 0.3) this.fillPerimeterBlock(bx, bz, rnd);
         else this.fillUrbanBlock(bx, bz, rnd, 1);
       } else if (type === BLOCK.SUBURB) {
-        if (rndShape() < 0.045) addGeometricBlock(this, bx, bz, rndShape, true);
         // Ближний пригород: среди частных домов — малоэтажные жилые корпуса
-        else if (Math.max(Math.abs(cx), Math.abs(cz)) < CITY.urbanHalf + 600 && rndShape() < 0.35) this.fillLowriseBlock(bx, bz, rnd);
+        if (cityShape(cx, cz) < URBAN_K + 0.1 && rndShape() < 0.35) this.fillLowriseBlock(bx, bz, rnd);
         else this.fillSuburbBlock(bx, bz, rnd);
       }
       else if (type === BLOCK.INDUSTRIAL) this.fillIndustrialBlock(bx, bz, rnd);
@@ -318,7 +342,7 @@ export class City {
     }
     // Кран у причала (через квартал)
     if (Math.round((bz + HALF) / CITY.block) % 2 === 0) {
-      const x = HALF - 20, z = bz + CITY.block / 2 + (rnd() - 0.5) * 30;
+      const x = EAST - 20, z = bz + CITY.block / 2 + (rnd() - 0.5) * 30;
       const b = this.newBuilding({ kind: 'building', x, z, color: rnd() < 0.5 ? 0xd88a2a : 0xc9a227, glass: false });
       for (let k = 0; k < 3; k++) this.addSeg(b, { x, z, w: 3.2, d: 3.2, y0: k * 13, h: 13, type: 'concrete' });
       this.addSeg(b, { x, z, w: 9, d: 7, y0: 39, h: 6, type: 'concrete' });             // кабина и машинное
@@ -409,6 +433,7 @@ export class City {
     const gasSlot = rnd() < 0.03 && nx * nz >= 4 ? Math.floor(rnd() * nx * nz) : -1;
     // Вдали от делового центра иногда встаёт отдельная стеклянная башня 90–190 м
     const towerSlot = !town && core < 0.35 && rnd() < 0.07 ? Math.floor(rnd() * nx * nz) : -1;
+    const style = town ? null : styleAt(cx, cz);
 
     for (let a = 0; a < nx; a++) for (let b = 0; b < nz; b++) {
       const x = bx + margin + cw * (a + 0.5), z = bz + margin + cd * (b + 0.5);
@@ -416,12 +441,59 @@ export class City {
       const tower = a * nz + b === towerSlot;
       if (!tower && rnd() < 0.06) continue;
       const gap = 3 + rnd() * 5;
-      const w = cw - gap - rnd() * cw * 0.25, d = cd - gap - rnd() * cd * 0.25;
-      const h = tower ? 90 + rnd() * 100 : Math.max(8, hMax * (0.3 + 0.7 * rnd() ** 1.5) * (0.85 + rnd() * 0.3));
-      const color = tower ? TOWER_GLASS[Math.floor(rnd() * TOWER_GLASS.length)] : PALETTE[Math.floor(rnd() * PALETTE.length)];
+      let w = cw - gap - rnd() * cw * 0.25, d = cd - gap - rnd() * cd * 0.25;
+      let h = tower ? 90 + rnd() * 100 : Math.max(8, hMax * (0.3 + 0.7 * rnd() ** 1.5) * (0.85 + rnd() * 0.3));
+      // Ядро небоскрёбов: иногда тонкая башня-«карандаш» выше соседей, как на Манхэттене
+      const pencil = !town && !tower && core > 0.7 && style !== 'future' && rnd() < 0.06;
+      let color = tower ? TOWER_GLASS[Math.floor(rnd() * TOWER_GLASS.length)] : PALETTE[Math.floor(rnd() * PALETTE.length)];
       // Ступенчатая верхушка у высоких зданий
-      const step = h > 70 && rnd() < 0.45 ? { at: h * (0.55 + rnd() * 0.25), k: 0.55 + rnd() * 0.25 } : null;
-      this.addBuilding({ x, z, w, d, h, color, glass: GLASS.has(color), step, roof: rnd() < 0.7 ? 'box' : null }, rnd);
+      let step = h > 70 && rnd() < 0.45 ? { at: h * (0.55 + rnd() * 0.25), k: 0.55 + rnd() * 0.25 } : null;
+      let tiers = null, spire = false, crown = tower && rnd() < 0.5;
+      if (style === 'deco' && !tower && rnd() < 0.8) {
+        // Ар-деко: камень и кирпич, у высоких — три уступа, у самых высоких иногда шпиль
+        color = DECO_PALETTE[Math.floor(rnd() * DECO_PALETTE.length)];
+        if (h > 60) {
+          const j = () => (rnd() - 0.5) * 0.06;
+          tiers = [{ at: h * (0.58 + j()), k: 0.84 }, { at: h * (0.76 + j()), k: 0.66 }, { at: h * (0.9 + j()), k: 0.46 }];
+          spire = h > 180 && rnd() < 0.4;
+          crown = h > 110 && !spire && rnd() < 0.55;
+        }
+      } else if (style === 'future' && (tower || h > 50)) {
+        // «Футура»: стекло, плавное сужение кверху
+        color = rnd() < 0.22 ? FUTURE_WHITE[Math.floor(rnd() * FUTURE_WHITE.length)] : FUTURE_GLASS[Math.floor(rnd() * FUTURE_GLASS.length)];
+        crown = h > 140 && rnd() < 0.35;
+        // Силуэт острый: много средних башен и редкие сверхвысокие
+        if (!tower) h = Math.max(30, hMax * (0.22 + 0.78 * rnd() ** 2.6) * (0.9 + rnd() * 0.2));
+        if (h > 80) tiers = [{ at: h * 0.45, k: 0.92 }, { at: h * 0.64, k: 0.8 }, { at: h * 0.8, k: 0.64 }, { at: h * 0.92, k: 0.46 }];
+        else step = null;
+      } else if (style === 'cal' && !tower) {
+        // Калифорния: невысокие светлые дома
+        color = CAL_PALETTE[Math.floor(rnd() * CAL_PALETTE.length)];
+        h = Math.min(h, 14 + rnd() * 16);
+        step = null;
+      }
+      if (pencil) {
+        // Узкий ствол 22–30 м в 1,2–1,4 раза выше района, наверху — уступ
+        w = d = Math.min(w, d, 22 + rnd() * 8);
+        h = hMax * (1.2 + rnd() * 0.2);
+        tiers = null; spire = false;
+        step = { at: h * 0.9, k: 0.78 };
+      }
+      const glass = GLASS.has(color) || FUTURE_GLASS.includes(color);
+      const bld = this.addBuilding({ x, z, w, d, h, color, glass, step, tiers, roof: tiers || rnd() >= 0.7 ? null : 'box' }, rnd);
+      if (spire) {
+        const k = tiers[tiers.length - 1].k, sx = Math.min(w, d) * k * 0.3;
+        for (let s = 0; s < 4; s++) this.addSeg(bld, { x, z, w: sx * (1 - s * 0.22), d: sx * (1 - s * 0.22), y0: h + s * 9, h: 9, type: 'concrete' });
+      }
+      if (crown) {
+        // Верхушка другого цвета: золото, патина, бронза — силуэт читается издалека
+        const k = tiers ? tiers[tiers.length - 1].k : step ? step.k : 1;
+        const cw2 = w * k * 0.72, cd2 = d * k * 0.72, chh = 8 + rnd() * 10;
+        // (секции того же здания — при обрушении падают вместе с ним)
+        const cc = new THREE.Color(CROWN_PALETTE[Math.floor(rnd() * CROWN_PALETTE.length)]);
+        this.addSeg(bld, { x, z, w: cw2, d: cd2, y0: h, h: chh, type: 'concrete' }).color = cc;
+        if (rnd() < 0.5) this.addSeg(bld, { x, z, w: cw2 * 0.55, d: cd2 * 0.55, y0: h + chh, h: chh * 0.8, type: 'concrete' }).color = cc;
+      }
     }
   }
 
@@ -440,6 +512,13 @@ export class City {
       const x = bx + margin + cell * (a + 0.5) + (rnd() - 0.5) * 3;
       const z = bz + margin + cell * (b + 0.5) + (rnd() - 0.5) * 3;
       const w = 9 + rnd() * 6, d = 9 + rnd() * 6, h = rnd() < 0.3 ? 7 + rnd() * 2 : 4 + rnd() * 1.5;
+      if (styleAt(x, z) === 'cal') {
+        // Калифорнийский пригород: светлая штукатурка, черепица, иногда плоская крыша-терраса
+        const color = CAL_PALETTE[Math.floor(rnd() * CAL_PALETTE.length)];
+        if (rnd() < 0.3) this.addBuilding({ x, z, w: w + 2, d, h: h + 1, color, glass: false, roof: null }, rnd);
+        else this.addBuilding({ x, z, w, d, h, color, glass: false, roof: 'gable', roofColor: CAL_ROOFS[Math.floor(rnd() * CAL_ROOFS.length)] }, rnd);
+        continue;
+      }
       const color = HOUSE_PALETTE[Math.floor(rnd() * HOUSE_PALETTE.length)];
       this.addBuilding({ x, z, w, d, h, color, glass: false, roof: 'gable', roofColor: ROOF_PALETTE[Math.floor(rnd() * ROOF_PALETTE.length)] }, rnd);
     }
@@ -528,8 +607,12 @@ export class City {
       if (!groups.has(key)) groups.set(key, { building: [], concrete: [], roofBox: [], gable: [], whole: [] });
       return groups.get(key);
     };
+    // Формы архитектуры редки (единицы на участок) — одна сетка на форму на весь город:
+    // на участки их дробить незачем, это лишь сотни лишних вызовов отрисовки
+    const shapes = {};
     for (const s of this.segs) {
-      const g = getGroup(s.x, s.z), key = s.type === 'shape' ? 'shape:' + s.shape : s.type;
+      const key = s.type === 'shape' ? 'shape:' + s.shape : s.type;
+      const g = s.type === 'shape' ? shapes : getGroup(s.x, s.z);
       (g[key] = g[key] || []).push(s);
     }
     const shapeGeos = makeShapeGeometries();
@@ -558,13 +641,6 @@ export class City {
         this.segMeshes = this.segMeshes || [];
         this.segMeshes.push(mesh);
       }
-      // Геометрическая архитектура: своя сетка на каждую форму
-      for (const key in g) {
-        if (!key.startsWith('shape:') || !g[key].length) continue;
-        const mesh = make(shapeGeos[key.slice(6)], this.shapeMat, g[key].length);
-        g[key].forEach((s, i) => { s.mesh = mesh; s.slot = i; this.writeSeg(s, true); });
-        mesh.computeBoundingSphere();
-      }
       if (g.whole.length) {
         const mesh = make(box, this.material, g.whole.length);
         g.whole.forEach((r, i) => { r.mesh = mesh; r.slot = i; this.writeRun(r); });
@@ -580,6 +656,12 @@ export class City {
         g.gable.forEach((b, i) => { b.roof.mesh = mesh; b.roof.slot = i; this.writeRoof(b); });
         mesh.computeBoundingSphere();
       }
+    }
+    // Геометрическая архитектура: своя сетка на каждую форму
+    for (const key in shapes) {
+      const mesh = make(shapeGeos[key.slice(6)], this.shapeMat, shapes[key].length);
+      shapes[key].forEach((s, i) => { s.mesh = mesh; s.slot = i; this.writeSeg(s, true); });
+      mesh.computeBoundingSphere();
     }
   }
 
@@ -766,7 +848,8 @@ export class City {
     if (!this.attachChunks) return;
     const far = 1600 + camPos.y * 0.5;
     for (const c of this.attachChunks) {
-      const d = Math.hypot(c.x - camPos.x, c.z - camPos.z), d3 = Math.hypot(d, camPos.y);
+      // От ближнего края участка + полдиагонали прежних участков по 400 м — дальность та же, что была
+      const d = Math.max(0, Math.hypot(c.x - camPos.x, c.z - camPos.z) - ATTACH_CHUNK * 0.71) + 283, d3 = Math.hypot(d, camPos.y);
       // Мелкие детали фасадов (двери, маркизы, карнизы, лестницы) — только вблизи (дальше они меньше пикселя)
       const near = this.smallAttachView ?? 600;
       for (const m of c.meshes) m.visible = SMALL_ATTACH.has(m.name) ? d < near && camPos.y < 450 : ROOF_ATTACH.has(m.name) ? d3 < 1300 : d < far;
@@ -1239,6 +1322,8 @@ function createBuildingMaterial() {
         float isGlass = 0.0;
         vec3 interior = vec3(0.0);
         float mallBand = 0.0; vec3 mallAcc = vec3(0.0);
+        float bAO = 1.0;
+        float wFar = 0.0, winMacro = 0.5, winLitFar = 0.0;
         {
           vec3 an = abs(vBNrm);
           float wall = 1.0 - step(0.7, an.y);
@@ -1262,6 +1347,25 @@ function createBuildingMaterial() {
           vec2 f = fract(cell);
           vec2 id = floor(cell);
           winRnd = bh21(id + floor(vBPos.xz * 0.01));
+          // Сколько клеток окна приходится на пиксель: вдали окна мельче пикселя, и чёткий узор
+          // мерцает при каждом движении камеры — там его заменяем средним тоном
+          vec2 cfw = max(fwidth(cell), vec2(1e-4));
+          float cw = max(cfw.x, cfw.y);
+          wFar = smoothstep(0.45, 1.0, cw);
+          // Вдали — как у текстуры с уровнями детализации: группа окон размером около пикселя
+          // (1, 2×2, 4×4… по удалённости), её яркость — среднее по группе с честным разбросом
+          // (меньше у больших групп). Крупнее пикселя группа не бывает — ни мерцания, ни «квадратов»
+          {
+            vec2 bo = floor(vBPos.xz * 0.01);
+            float lv = clamp(log2(cw) + 1.0, 0.0, 8.0), l0 = floor(lv), lt = lv - l0;   // группа ~2 пикселя
+            float n0 = l0 < 0.5 ? winRnd - 0.5 : bh21(floor(cell / exp2(l0)) + bo + l0 * 17.3) - 0.5;
+            float n1 = bh21(floor(cell / exp2(l0 + 1.0)) + bo + (l0 + 1.0) * 17.3) - 0.5;
+            float nb = mix(n0 * exp2(-l0), n1 * exp2(-l0 - 1.0), lt) * 3.46;
+            winMacro = clamp(0.5 + nb * 0.29, 0.0, 1.0);
+            float p = 1.0 - mix(0.93, 0.6, uNight);
+            // ×0,7: усреднённый свет после тонмаппинга кажется ярче россыпи огней — вровень с ближними домами
+            winLitFar = clamp(p + nb * sqrt(p * (1.0 - p)), 0.0, 1.0) * 0.7;
+          }
 
           // Проём окна для каждого типа (x0, x1, y0, y1)
           vec4 rect = vec4(0.14, 0.86, 0.22, 0.82);
@@ -1271,7 +1375,12 @@ function createBuildingMaterial() {
           // Первый этаж — витрины
           float storefront = (1.0 - step(4.4, vBPos.y)) * (1.0 - isGlass);
           rect = mix(rect, vec4(0.05, 0.95, 0.04, 0.80), storefront);
-          float w = step(rect.x, f.x) * step(f.x, rect.y) * step(rect.z, f.y) * step(f.y, rect.w);
+          // Края проёма размыты на пиксель (без «лесенки»), вдали — доля стекла в клетке
+          vec2 wA = clamp((f - rect.xz) / cfw + 0.5, 0.0, 1.0) * clamp((rect.yw - f) / cfw + 0.5, 0.0, 1.0);
+          // По осям отдельно: когда столбцы окон уже мельче пикселя, этажи (3,6 м) ещё крупные —
+          // полосы этажей держим чёткими дальше, иначе фасад вдали «размывается» в ровный тон
+          vec2 wFarXY = smoothstep(vec2(0.45), vec2(1.0), cfw);
+          float w = mix(wA.x, rect.y - rect.x, wFarXY.x) * mix(wA.y, rect.w - rect.z, wFarXY.y);
           winMask = w * wall;
 
           // ---- Стена ----
@@ -1288,17 +1397,20 @@ function createBuildingMaterial() {
           brick = mix(brick, vec3(0.55, 0.53, 0.5) * 0.8, mix(0.13, mortar * 0.7, bfade));
           wallCol = mix(wallCol, brick, isBrick);
           // Пилястры у офисов
-          float pil = step(fract(cell.x * 0.5), 0.06);
+          // (вдали каждый узор — его средним значением)
+          float pil = mix(step(fract(cell.x * 0.5), 0.06), 0.06, wFar);
           wallCol *= 1.0 + pil * 0.12 * isOffice;
           // Балконы у жилых домов: плита и тень под ней
-          float slab = step(0.2, f.y) * step(f.y, 0.3) * step(0.1, f.x) * step(f.x, 0.9);
+          float slab = mix(step(0.2, f.y) * step(f.y, 0.3) * step(0.1, f.x) * step(f.x, 0.9), 0.08, wFar);
           wallCol = mix(wallCol, wallCol * 1.18, slab * isRes);
-          wallCol *= 1.0 - step(0.3, f.y) * step(f.y, 0.34) * 0.35 * isRes;
+          wallCol *= 1.0 - mix(step(0.3, f.y) * step(f.y, 0.34), 0.04, wFar) * 0.35 * isRes;
           // Стеклянный небоскрёб: перемычки между этажами — тёмная сталь
-          wallCol = mix(wallCol, vec3(0.16, 0.18, 0.2), isGlass);
+          // (в тон стеклу здания, а не общий тёмно-серый — иначе стеклянный район сливается с асфальтом)
+          wallCol = mix(wallCol, bc * 0.5 + 0.05, isGlass);
           // Межэтажные пояса, потёки, затенение у земли
-          wallCol *= 1.0 - step(0.93, f.y) * 0.15 * (1.0 - isGlass);
-          wallCol *= 0.93 + 0.07 * bh21(vec2(floor(fuv.x * 1.5), 7.0));
+          wallCol *= 1.0 - mix(step(0.93, f.y), 0.07, wFar) * 0.15 * (1.0 - isGlass);
+          float streak = fuv.x * 1.5;
+          wallCol *= 0.93 + 0.07 * mix(bh21(vec2(floor(streak), 7.0)), 0.5, smoothstep(0.3, 0.8, fwidth(streak)));
           wallCol *= mix(0.55, 1.0, smoothstep(0.0, 4.0, vBPos.y));
 
           // ---- Комната за окном (interior mapping) ----
@@ -1334,19 +1446,30 @@ function createBuildingMaterial() {
           // Жалюзи в части окон
           float blinds = step(0.82, fract(winRnd * 3.7)) * step(0.5, fract(wuv.y * 14.0));
           room = mix(room, vec3(0.75, 0.73, 0.7), blinds * 0.85);
-          interior = room;
+          interior = mix(room, vec3(0.3, 0.29, 0.27) * (0.55 + 0.9 * winMacro), wFar);
 
           vec3 glassTint = mix(vec3(0.55, 0.68, 0.78), vec3(0.45, 0.55, 0.6), isGlass);
           vec3 winCol = interior * glassTint * 0.32;
+          // Стекло небоскрёба — цветное (голубое, бирюзовое, серебристое — цвет здания), панели чуть
+          // разнятся по тону; комната сквозь него видна слабее
+          winCol = mix(winCol, bc * mix(0.85 + 0.3 * winRnd, 0.85 + 0.3 * winMacro, wFar) * 0.42 + interior * 0.06, isGlass);
           diffuseColor.rgb = mix(wallCol, winCol, winMask);
           // Мягкая тень у углов фасада (рассеянный свет хуже попадает в углы)
           float edgeD = xFace ? vEdge.x : vEdge.y;
           diffuseColor.rgb *= mix(1.0, mix(0.8, 1.0, smoothstep(0.0, 1.8, edgeD)), wall);
           // Рамы окон
           vec2 fr = abs(f - (rect.xz + rect.yw) * 0.5) - (rect.yw - rect.xz) * 0.5;
-          float frame = winMask * step(-0.025, max(fr.x / cellSize.y * cellSize.x, fr.y));
+          float frame = winMask * step(-0.025, max(fr.x / cellSize.y * cellSize.x, fr.y)) * (1.0 - smoothstep(0.06, 0.2, max(cfw.x, cfw.y)));
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.12, 0.13, 0.14), frame * (1.0 - isGlass) * 0.8);
+          // AO рассеянного света: низ фасада видит меньше неба (улица-«каньон»), стык с землёй и углы — ещё меньше
+          float canyon = mix(0.55, 1.0, smoothstep(0.0, 28.0, vBPos.y));
+          float foot = mix(0.6, 1.0, smoothstep(0.0, 2.5, vBPos.y));
+          float corner = mix(0.7, 1.0, smoothstep(0.0, 2.5, edgeD));
+          bAO = mix(1.0, canyon * foot * corner, wall);
         }`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        reflectedLight.indirectDiffuse *= bAO;
+        reflectedLight.indirectSpecular *= mix(1.0, bAO, 0.7);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.05, winMask);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
@@ -1354,8 +1477,10 @@ function createBuildingMaterial() {
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         {
           // Свет в комнатах: днём редкие, ночью — большинство
-          float lit = step(mix(0.93, 0.6, uNight), winRnd);
-          vec3 warm = mix(vec3(1.0, 0.8, 0.52), vec3(0.78, 0.87, 1.0), step(0.8, fract(winRnd * 7.3)));
+          // Вдали — средняя доля горящих окон и средний цвет, иначе окна «искрят» при движении
+          float litT = mix(0.93, 0.6, uNight);
+          float lit = mix(step(litT, winRnd), winLitFar, wFar);
+          vec3 warm = mix(mix(vec3(1.0, 0.8, 0.52), vec3(0.78, 0.87, 1.0), step(0.8, fract(winRnd * 7.3))), vec3(0.96, 0.81, 0.62), wFar);
           totalEmissiveRadiance += winMask * lit * warm * (interior * 1.4 + 0.08) * mix(0.25, 1.35, uNight);
           totalEmissiveRadiance += mallBand * mallAcc * uNight * 1.3;
         }`);

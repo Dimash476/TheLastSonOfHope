@@ -7,7 +7,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 
 import { createInputState, KeyboardMouseSource, HandSource, endFrame } from './input.js';
-import { Environment } from './world/environment.js';
+import { Environment, FAR_SHADOW_LAYER, FAR_VIEW_LAYER, FAR_LAND } from './world/environment.js';
 import { TerrainFX } from './world/terrainfx.js';
 import { Rocks } from './world/rocks.js';
 import { City } from './world/city.js';
@@ -48,7 +48,7 @@ import { WildSound } from './wildsound.js';
 import { BossBattle } from './boss/battle.js';
 import { Invasion } from './boss/invasion.js';
 import { installSunFog, createGodRaysPass, createGradePass, updateCinematic } from './fx/cinematic.js';
-import { HALF } from './world/layout.js';
+import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
 import { XarronLife } from './xarron/index.js';
 import { Radio } from './radio.js';
@@ -58,6 +58,21 @@ import { CHAPTERS } from './story/chapters.js';
 
 // Туман со светом солнца — до создания и компиляции материалов
 installSunFog();
+
+// Матрица объекта пересчитывается, только если он сдвинулся, повернулся или изменил размер.
+// В сцене ~20 тыс. объектов, почти все неподвижны, а three.js пересобирал их матрицы каждый кадр
+{
+  const P = THREE.Object3D.prototype;
+  P.updateMatrix = function () {
+    const p = this.position, q = this.quaternion, s = this.scale;
+    let c = this._mc;
+    if (c !== undefined && c[0] === p.x && c[1] === p.y && c[2] === p.z && c[3] === q._x && c[4] === q._y && c[5] === q._z && c[6] === q._w && c[7] === s.x && c[8] === s.y && c[9] === s.z) return;
+    if (c === undefined) c = this._mc = new Float64Array(10);
+    c[0] = p.x; c[1] = p.y; c[2] = p.z; c[3] = q._x; c[4] = q._y; c[5] = q._z; c[6] = q._w; c[7] = s.x; c[8] = s.y; c[9] = s.z;
+    this.matrix.compose(p, q, s);
+    this.matrixWorldNeedsUpdate = true;
+  };
+}
 
 // ---------------------------------------------------------------- рендер
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -75,6 +90,16 @@ scene.add(camera);
 
 const space = new Space();
 const composer = new EffectComposer(renderer);
+// Сглаживание краёв (MSAA): буфер постобработки хранит несколько выборок на пиксель —
+// края домов, столбов и плаща без лесенки, окна и мелкие детали не размываются
+function setMSAA(n) {
+  for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+    if (rt.samples === n) continue;
+    rt.samples = n;
+    rt.dispose();
+  }
+}
+setMSAA(4);
 const spacePass = new RenderPass(space.scene, space.camera);
 composer.addPass(spacePass);
 // Чёрная дыра: искривляет уже нарисованный космос (до основной сцены — герой и город поверх)
@@ -83,6 +108,24 @@ composer.addPass(blackHole.pass);
 // Белая дыра — у системы Ксаррона; в нашей системе её проход выключен (и наоборот)
 const whiteHole = new BlackHole(scene, WHITE_HOLE);
 composer.addPass(whiteHole.pass);
+// Дальний вид: с высоты рельеф, дальняя земля за краем карты и вода — своей камерой с дальней
+// плоскостью в сотни км (у основной она 60 км при ближней 0,5 м: так вблизи хватает точности глубины).
+// Основная сцена рисуется поверх, ближний рельеф — ещё раз, уже точно
+const farCam = new THREE.PerspectiveCamera(70, 1, 100, FAR_LAND * 1.2);
+farCam.layers.set(FAR_VIEW_LAYER);
+const farPass = new RenderPass(scene, farCam);
+farPass.clear = false;
+farPass.clearDepth = true;
+farPass.enabled = false;
+// Карты теней этот проход не пересчитывает — их обновит основной (иначе тени считались бы дважды)
+const farRender = farPass.render.bind(farPass);
+farPass.render = (...a) => {
+  const sm = renderer.shadowMap, au = sm.autoUpdate, nu = sm.needsUpdate;
+  sm.autoUpdate = sm.needsUpdate = false;
+  farRender(...a);
+  sm.autoUpdate = au; sm.needsUpdate = nu;
+};
+composer.addPass(farPass);
 const mainPass = new RenderPass(scene, camera);
 mainPass.clear = false;      // не стираем цвет космоса
 mainPass.clearDepth = true;  // но глубину — стираем
@@ -111,9 +154,41 @@ function renderFrame() {
     return;
   }
   const far = camera.position.lengthSq() > FAR_ORIGIN * FAR_ORIGIN;
-  if (far) scene.position.copy(camera.position).negate();
+  if (!far) {
+    // Тысячи скрытых заготовок (ближние детали улиц, деревьев, домов) пересчитывать незачем —
+    // их матрицы обновятся, когда они появятся
+    updateVisibleWorld(scene, false);
+    scene.matrixWorldAutoUpdate = false;
+    composer.render();
+    scene.matrixWorldAutoUpdate = true;
+    return;
+  }
+  // Сдвиг сцены пересчитывал бы мировые матрицы всех ~20 тыс. объектов дважды за кадр.
+  // Невидимые (город, рельеф и прочее земное — отсюда их не видно) не трогаем: их матрицы остаются верными
+  scene.position.copy(camera.position).negate();
+  updateVisibleWorld(scene, false);
+  scene.matrixWorldAutoUpdate = false;
   composer.render();
-  if (far) { scene.position.set(0, 0, 0); scene.updateMatrixWorld(); }
+  scene.matrixWorldAutoUpdate = true;
+  scene.position.set(0, 0, 0);
+  updateVisibleWorld(scene, false);
+}
+// Как Object3D.updateMatrixWorld, но без невидимых веток
+function updateVisibleWorld(o, force) {
+  if (o.isCamera || o.isSkinnedMesh) { o.updateMatrixWorld(force); return; }
+  if (o.matrixAutoUpdate) o.updateMatrix();
+  if (o.matrixWorldNeedsUpdate || force) {
+    if (o.parent === null) o.matrixWorld.copy(o.matrix);
+    else o.matrixWorld.multiplyMatrices(o.parent.matrixWorld, o.matrix);
+    o.matrixWorldNeedsUpdate = false;
+    force = true;
+  }
+  const ch = o.children;
+  for (let i = 0; i < ch.length; i++) {
+    if (ch[i].visible) updateVisibleWorld(ch[i], force);
+    // Родитель сдвинулся, а скрытый потомок пропущен — пересчитать его, когда появится
+    else if (force) ch[i].matrixWorldNeedsUpdate = true;
+  }
 }
 // Страховка: битые пиксели (NaN/бесконечность) обнуляем до bloom,
 // иначе он раздувает их в чёрные прямоугольники
@@ -191,7 +266,10 @@ const fire = new Fire(scene, dust);
 const world = { ...fx, city, fire, camera, space, toast: (t, d) => hud.toast(t, d) };
 const planetMap = world.planetMap = new PlanetMap(scene, space, world);
 // Общее событие «удар/взрыв в точке»: разлетаются машины, люди, ломаются фонари
+// Дома города отбрасывают дальние тени (env.farSun)
+for (const m of city.meshes) m.layers.enable(FAR_SHADOW_LAYER);
 world.impact = (point, radius, force, source) => {
+  env.farShadowHit();
   traffic.impulse(point, radius, force, source);
   people.impulse(point, radius, force);
   props.impulse(point, radius, force);
@@ -556,14 +634,15 @@ applyScale();
 
 // Качество графики (G): для слабых видеокарт
 const QUALITY = [
-  { name: 'КАЧЕСТВО: ВЫСОКОЕ', pr: 1.25, shadows: true, shadowMap: 2048, bloom: true },
-  { name: 'КАЧЕСТВО: СРЕДНЕЕ', pr: 1.0, shadows: true, shadowMap: 1024, bloom: true },
-  { name: 'КАЧЕСТВО: НИЗКОЕ', pr: 0.75, shadows: false, shadowMap: 512, bloom: false },
+  { name: 'КАЧЕСТВО: ВЫСОКОЕ', pr: 1.25, shadows: true, shadowMap: 2048, bloom: true, msaa: 4 },
+  { name: 'КАЧЕСТВО: СРЕДНЕЕ', pr: 1.0, shadows: true, shadowMap: 1024, bloom: true, msaa: 2 },
+  { name: 'КАЧЕСТВО: НИЗКОЕ', pr: 0.75, shadows: false, shadowMap: 512, bloom: false, msaa: 0 },
 ];
 let qualityIndex = 0;
 function applyQuality(i) {
   const q = QUALITY[i];
   dyn.base = Math.min(window.devicePixelRatio, q.pr);
+  setMSAA(q.msaa);
   applyScale();
   if (renderer.shadowMap.enabled !== q.shadows) {
     renderer.shadowMap.enabled = q.shadows;
@@ -572,6 +651,7 @@ function applyQuality(i) {
   env.sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
   env.sun.shadow.map?.dispose();
   env.sun.shadow.map = null;
+  env.setFarShadowSize(q.shadowMap * 2);
   bloom.enabled = q.bloom;
   blackHole.setQuality(i);
   whiteHole.setQuality(i);
@@ -831,8 +911,22 @@ function step(dt, active) {
   // (и днём, если в кадре чёрная дыра — она проглядывает сквозь небо призраком)
   spacePass.enabled = env.sky.material.uniforms.uOpacity.value < 0.995 || blackHole.pass.enabled;
   blackHole.pass.enabled = blackHole.pass.enabled && spacePass.enabled;
+  // Дальний вид (с высоты): камера та же, но ближняя плоскость далеко — точности хватает до горизонта.
+  // Небо уходит в этот проход: иначе небо основного прохода закрасило бы дальнюю землю
+  farPass.enabled = !!env.farView;
+  if (farPass.enabled) {
+    farCam.position.copy(camera.position);
+    farCam.quaternion.copy(camera.quaternion);
+    farCam.fov = camera.fov;
+    farCam.aspect = camera.aspect;
+    farCam.near = THREE.MathUtils.clamp(camera.position.y * 0.5, 100, 20000);
+    farCam.updateProjectionMatrix();
+    farCam.updateMatrixWorld();
+  }
+  env.sky.layers.set(farPass.enabled ? FAR_VIEW_LAYER : 0);
   whiteHole.pass.enabled = whiteHole.pass.enabled && spacePass.enabled;
-  mainPass.clear = !spacePass.enabled;
+  farPass.clear = !spacePass.enabled;
+  mainPass.clear = !spacePass.enabled && !farPass.enabled;
   props.update(camera.position);
   city.updateView(camera.position, dt);
   trees.update(dt, camera.position);
@@ -848,7 +942,7 @@ function step(dt, active) {
   props.setNight(env.night);
   traffic.setNight(env.night);
   street.setNight(env.night);
-  nature.setNight(env.night);
+  nature.setNight(env.night, env.lightDir);
   const h = renderer.domElement.height;
   dust.setScale(h, camera.fov);
   sparks.setScale(h, camera.fov);
@@ -878,9 +972,10 @@ function step(dt, active) {
   const away = regionAt(player.pos) !== 'sol' || planetMap.active || !!campaign.stageScene || (campaign.active && campaign.indoor) || cp.y < -500 || Math.max(Math.abs(cp.x), Math.abs(cp.z)) > WORLD.terrainSize / 2 + 2000;
   // Фон мегаполиса: громче в центре и у земли, тише в пригороде и с высотой, нет в космосе
   {
-    const r = Math.max(Math.abs(cp.x), Math.abs(cp.z));
-    const inCity = 1 - THREE.MathUtils.smoothstep(r, 2400, 3800);
-    const inSuburb = THREE.MathUtils.smoothstep(r, 2100, 2900) * (1 - THREE.MathUtils.smoothstep(r, HALF + 200, HALF + 1200));
+    // По форме города (cityShape: 0 — центр, URBAN_K — край плотной застройки, 1 — край пригорода)
+    const k = cityShape(cp.x, cp.z);
+    const inCity = 1 - THREE.MathUtils.smoothstep(k, URBAN_K, URBAN_K + 0.15);
+    const inSuburb = THREE.MathUtils.smoothstep(k, URBAN_K - 0.05, URBAN_K + 0.05) * (1 - THREE.MathUtils.smoothstep(k, 1, 1.15));
     const low = away ? 0 : 1 - THREE.MathUtils.smoothstep(cp.y, 150, 1800);
     audio.setAmbience(Math.max(inCity, inSuburb * 0.45) * low, inSuburb * low, env.night, env.W.rain);
   }

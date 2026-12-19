@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD, CITY } from '../config.js';
-import { islandHeight, isleShoreAt, isleToWorld, groundHeight, GIANT, BEACH, PIER, pierDeckY, HALF, LANDMARK, DISTRICTS, RIVER_Z, RIVER_HALF_W } from '../world/layout.js';
+import { islandHeight, isleShoreAt, isleToWorld, groundHeight, GIANT, BEACH, PIER, pierDeckY, HALF, EAST, LANDMARK, DISTRICTS, RIVER_Z, RIVER_HALF_W } from '../world/layout.js';
 import { Personas } from '../xarron/persona.js';
 import { glowSprite } from './props.js';
 import { GRADES } from './scene.js';
@@ -348,7 +348,7 @@ export default {
     // Склад в порту: самый широкий невысокий дом у моря южнее пляжа
     let port = null, best = 1e9;
     for (const s of city.segs) {
-      if (!s.alive || s.x < HALF - 220 || s.z > 1700 || s.z < -1500 || s.type === 'shape' || city.buildings[s.b]?.kind !== 'building') continue;
+      if (!s.alive || s.x < EAST - 220 || s.z > 1700 || s.z < -1500 || s.type === 'shape' || city.buildings[s.b]?.kind !== 'building') continue;
       if (s.y0 > 1 || s.h < 7 || s.h > 26 || s.w * s.d < 500) continue;
       const d = Math.abs(s.z - 600);
       if (d < best) { best = d; port = s; }

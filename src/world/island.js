@@ -7,6 +7,7 @@ import { makeBeachGeometries, createTintMaterial } from './beach.js';
 import { makePersonGeometry, createPeopleMaterial } from './people.js';
 import { createGlowPoolMaterial } from './props.js';
 import { IslePlaces } from './isleplaces.js';
+import { planIsleSites } from './islesites.js';
 
 // Райский остров: вулкан с зелёными гребнями, золотой пляж на закат, бирюзовая лагуна
 // (её рисует вода — см. environment.js), пальмы и джунгли, пляжная тусовка
@@ -68,6 +69,8 @@ export class Island {
     };
     this.party = frame(ISLE_BAYS[0], 50);
     this.cove = frame(ISLE_BAYS[1], 28);
+    // Курорт, пристань, тропа, святилище: места размечаются до леса (деревья их обходят)
+    this.sitePlan = planIsleSites(this);
 
     this.buildTerrain();
     this.buildVegetation(rnd);
@@ -105,10 +108,12 @@ export class Island {
     const cUnder = new THREE.Color(0xe8dcb4), cGrass = new THREE.Color(0x5f9a38), cLush = new THREE.Color(0x2f7a28);
     const cJungle = new THREE.Color(0x1c5a1e), cRed = new THREE.Color(0x7a4a2a), cRock = new THREE.Color(0x3f5a34);
     const cLava = new THREE.Color(0x1b1918), cPeak = new THREE.Color(0x58704a), cFloor = new THREE.Color(0x1f2e14);
+    const cSeabed = new THREE.Color(0x4a5a52);
     const c = new THREE.Color(), ss = THREE.MathUtils.smoothstep;
     for (let i = 0; i < n; i++) {
       const s = samples[i], slope = 1 - Nn.getY(i);
-      if (s.sd < 0) c.copy(cUnder).lerp(cSandWet, ss(s.sd, -40, 0));
+      // Под водой песок с глубиной уходит в цвет морского дна вокруг (иначе с высоты виден квадрат)
+      if (s.sd < 0) c.copy(cUnder).lerp(cSandWet, ss(s.sd, -40, 0)).lerp(cSeabed, ss(WL - s.h, 3, 11));
       else {
         c.copy(cSand).lerp(cSandDry, ss(s.sd, 25, 95));
         // Переход песок → трава → тропический лес → гребни
@@ -149,6 +154,8 @@ export class Island {
             float cyc = 0.5 + 0.5 * sin(uTime * 0.55 + along * 6.0 + sin(along * 13.0) * 0.8);
             float edge = wl + 0.12 + cyc * 0.85;
             float y = vIP.y;
+            // Глубже 25 м (вода там почти непрозрачна) дно рисует общий рельеф моря — у квадрата острова нет края
+            if (y < wl - 25.0) discard;
             float under = 1.0 - smoothstep(edge - 0.05, edge, y);
             wetK = vSand * (1.0 - smoothstep(edge, edge + 0.9, y));
             foamK = vSand * exp(-pow((y - edge) / 0.05, 2.0)) * (0.6 + 0.4 * ih(floor(vIP.xz * 3.0)));
@@ -177,7 +184,7 @@ export class Island {
     const chunks = new Map();
     const put = (type, x, z, rot, s) => {
       const y = islandHeight(x, z);
-      if (y === null) return;
+      if (y === null || this.sitePlan.blocked(x, z)) return;
       const cs = type === 'fern' || type === 'banana' ? 350 : 600;
       const key = `${type}:${Math.floor(x / cs)},${Math.floor(z / cs)}`;
       if (!chunks.has(key)) chunks.set(key, { type, list: [] });
@@ -565,6 +572,7 @@ export class Island {
   buildCozy(rnd) {
     const mat = this.tintMat, P = this.party, Cv = this.cove;
     const add = (geo, list, colors, shadow = true, far = 1400) => {
+      list = list.filter((mx) => !this.sitePlan.blocked(mx.elements[12], mx.elements[14], false));
       if (!list.length) return null;
       const m = new THREE.InstancedMesh(geo, mat, list.length);
       list.forEach((mx, i) => { m.setMatrixAt(i, mx); m.setColorAt(i, new THREE.Color(colors ? colors[i % colors.length] : 0xffffff)); });
@@ -748,7 +756,7 @@ export class Island {
     }
     for (const list of chunks.values()) {
       const m = add(tuft, list, [0x9ab050, 0xb8b868, 0x7a9a40, 0xc8c078], false, 450);
-      m.receiveShadow = false;
+      if (m) m.receiveShadow = false;
     }
 
     // Огоньки свечей и костров

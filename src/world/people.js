@@ -9,6 +9,12 @@ const SKIN = [0xf1c7a5, 0xe0ac85, 0xc68a62, 0x9a6640, 0x6b4429, 0xf5d5bd, 0xd29b
 const HAIR = [0x1b1410, 0x3b2618, 0x6b4a2a, 0xa07a48, 0x2a2a2a, 0x8a8a88, 0x5a2a18];
 const SKIRTS = [0x2b2b2d, 0x7a2a3a, 0x3a4a6a, 0xc8b89a, 0x5a6b4a, 0xd8d0c8, 0x8a5a7a];
 const BAGS = [0x2a2a2c, 0x3a4a5a, 0x6a3a2a, 0x8a7a5a, 0x2f4f3f, 0xa83a2a];
+const COATS = [0x3a3430, 0x5a4636, 0x1f2a3a, 0x7a6a56, 0x2b2b2d, 0x6a2a2a, 0xa89a80, 0x3a4a3a];
+const HATS = [0x2b2b2d, 0x6a5440, 0xd8c8a0, 0x3a4a6a, 0x8a2a2a, 0xe8e0d0];
+const SHOPS = [0xc8a878, 0xe8e4dc, 0x2a2a2c, 0xc23a2b, 0x2a6f9b, 0xe0b040];
+const BALLOONS = [0xe63946, 0xffd166, 0x2a9df4, 0x9b5de5, 0x06d6a0, 0xff7bac];
+const SPORT = [0xff5a36, 0x1fb6ff, 0x2fbf71, 0xffd23f, 0xe8e4da, 0xd0308a];
+const PAIRED = new Set(['arms', 'legs', 'bareArm', 'calf', 'legSit', 'calfSit']);
 const _m = new THREE.Matrix4();
 const _m2 = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -64,7 +70,22 @@ export class People {
     this.skirt = mk(geo.skirt, N);
     this.phone = mk(geo.phone, N);
     this.bag.castShadow = this.cap.castShadow = this.phone.castShadow = false;
-    this.meshes = [this.torso, this.head, this.hairShort, this.hairLong, this.hairTail, this.beard, this.glasses, this.arms, this.legs, this.bag, this.cap, this.skirt, this.phone];
+    // Одежда и вещи: голые предплечья (футболка), икры (шорты), пальто, полоски на кофте, шляпа,
+    // пакет с покупками в левой руке, воздушный шарик у ребёнка
+    this.bareArm = mk(geo.bareArm, N * 2);
+    this.calf = mk(geo.calf, N * 2);
+    // Ноги сидящего: бедро вперёд, голень вниз
+    this.legSit = mk(geo.legSit, N * 2);
+    this.calfSit = mk(geo.calfSit, N * 2);
+    this.coat = mk(geo.coat, N);
+    this.stripes = mk(geo.stripes, N);
+    this.hat = mk(geo.hat, N);
+    this.shop = mk(geo.shop, N);
+    this.balloon = mk(geo.balloon, N);
+    this.stripes.castShadow = this.shop.castShadow = this.balloon.castShadow = false;
+    this.meshes = [this.torso, this.head, this.hairShort, this.hairLong, this.hairTail, this.beard, this.glasses, this.arms, this.legs, this.bag, this.cap, this.skirt, this.phone,
+      this.bareArm, this.calf, this.legSit, this.calfSit, this.coat, this.stripes, this.hat, this.shop, this.balloon];
+    for (const k of PAIRED) this[k].userData.paired = true;
 
     // Вспышки камер телефонов (селфи с героем)
     const fc = document.createElement('canvas');
@@ -104,10 +125,23 @@ export class People {
       p.glasses = Math.random() < 0.18;
       p.bag = Math.random() < 0.22;
       p.cap = p.hair !== 'long' && Math.random() < 0.2;
+      // Одежда: пальто, футболка (голые предплечья), шорты, кофта в полоску, шляпа; пакеты с покупками;
+      // у части детей — воздушный шарик; бегуны в спортивном
+      const kid = p.h < 0.8;
+      p.coat = !p.skirt && Math.random() < 0.14;
+      p.tee = !p.coat && Math.random() < 0.45;
+      p.shorts = !p.skirt && !p.coat && Math.random() < (kid ? 0.5 : 0.2);
+      p.stripes = !p.coat && Math.random() < 0.18;
+      p.hat = !p.cap && Math.random() < 0.08;
+      p.shop = !kid && Math.random() < 0.14;
+      p.balloon = kid && Math.random() < 0.35;
+      p.jog = !kid && !p.skirt && !p.coat && !p.bag && Math.random() < 0.08;
+      if (p.jog) { p.tee = p.shorts = true; p.shop = p.hat = false; }
       const skin = pick(SKIN);
-      const shirt = pick(SHIRTS), pants = p.skirt ? (Math.random() < 0.5 ? skin : new THREE.Color(0x1c1a1c)) : pick(PANTS);
+      const shirt = pick(p.jog ? SPORT : SHIRTS), pants = p.skirt ? (Math.random() < 0.5 ? skin : new THREE.Color(0x1c1a1c)) : pick(PANTS);
       // Цвета храним у человека: в кадр он попадает под разными номерами экземпляров
-      p.cols = { shirt, pants, skin, hair: pick(HAIR), skirt: pick(SKIRTS), bag: pick(BAGS), cap: pick(SHIRTS) };
+      p.cols = { shirt, pants, skin, hair: pick(HAIR), skirt: pick(SKIRTS), bag: pick(BAGS), cap: pick(SHIRTS),
+        coat: pick(COATS), accent: pick(SHIRTS), hat: pick(HATS), shop: pick(SHOPS), balloon: pick(BALLOONS) };
       this.list.push(p);
     }
     this.drawN = 0;
@@ -122,7 +156,14 @@ export class People {
       this.drawOwner[i] = p;
       const c = p.cols;
       this.torso.setColorAt(i, c.shirt);
-      this.arms.setColorAt(i * 2, c.shirt); this.arms.setColorAt(i * 2 + 1, c.shirt);
+      const sleeve = p.coat ? c.coat : c.shirt;
+      this.arms.setColorAt(i * 2, sleeve); this.arms.setColorAt(i * 2 + 1, sleeve);
+      this.bareArm.setColorAt(i * 2, c.skin); this.bareArm.setColorAt(i * 2 + 1, c.skin);
+      this.calf.setColorAt(i * 2, c.skin); this.calf.setColorAt(i * 2 + 1, c.skin);
+      this.legSit.setColorAt(i * 2, c.pants); this.legSit.setColorAt(i * 2 + 1, c.pants);
+      this.calfSit.setColorAt(i * 2, c.skin); this.calfSit.setColorAt(i * 2 + 1, c.skin);
+      this.coat.setColorAt(i, c.coat); this.stripes.setColorAt(i, c.accent); this.hat.setColorAt(i, c.hat);
+      this.shop.setColorAt(i, c.shop); this.balloon.setColorAt(i, c.balloon);
       this.legs.setColorAt(i * 2, c.pants); this.legs.setColorAt(i * 2 + 1, c.pants);
       this.head.setColorAt(i, c.skin);
       this.hairShort.setColorAt(i, c.hair); this.hairLong.setColorAt(i, c.hair);
@@ -148,23 +189,86 @@ export class People {
     return out;
   }
 
+  // Места, где люди задерживаются: скамейки (улиц и парков), остановки, тележки с едой.
+  // Собираются при первом спавне (уличные вещи создаются после людей); сетка 40 м
+  buildSpots() {
+    const W = this.world;
+    if (!W.street || !W.nature) return null;
+    const grid = new Map();
+    const put = (it, lx, lz, kind, y = 0, turn = 0) => {
+      const c = Math.cos(it.rot), s = Math.sin(it.rot);
+      const x = it.x + c * lx + s * lz, z = it.z - s * lx + c * lz;
+      const key = Math.floor(x / 40) * 100000 + Math.floor(z / 40);
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push({ x, z, rot: it.rot + turn, kind, y, occ: null, it });
+    };
+    for (const it of W.street.items) {
+      if (it.type === 'bench') { put(it, -0.45, 0, 'sit', 0.5); put(it, 0.45, 0, 'sit', 0.5); }
+      else if (it.type === 'stop') { put(it, -0.9, -0.55, 'sit', 0.55); put(it, 0.1, -0.55, 'sit', 0.55); put(it, 1.2, 0.3, 'wait'); put(it, -1.4, 0.4, 'wait'); }
+      else if (it.type === 'cart') { put(it, 0.1, 0.8, 'vendor', 0, Math.PI); put(it, -0.2, -1.2, 'wait'); }
+    }
+    for (const it of W.nature.items) if (it.type === 'bench') { put(it, -0.45, 0, 'sit', 0.5); put(it, 0.45, 0, 'sit', 0.5); }
+    return grid;
+  }
+
+  // Посадить человека на свободное место рядом с точкой (x, z)
+  trySpot(p, x, z) {
+    if (!this.spots) { this.spots = this.buildSpots(); if (!this.spots) return false; }
+    const cx = Math.floor(x / 40), cz = Math.floor(z / 40), free = [];
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      for (const sp of this.spots.get((cx + i) * 100000 + cz + j) || []) {
+        if (sp.it.alive === false || (sp.occ && sp.occ.state === 'idle' && sp.occ.spot === sp)) continue;
+        free.push(sp);
+      }
+    }
+    if (!free.length) return false;
+    const sp = free[Math.floor(Math.random() * free.length)];
+    sp.occ = p; p.spot = sp; p.pose = sp.kind;
+    p.state = 'idle';
+    p.timer = sp.kind === 'vendor' ? 1e9 : 25 + Math.random() * 70;
+    p.heading = sp.rot;
+    p.pos.set(sp.x, 0, sp.z);
+    p.pos.y = this.world.city.groundHeightAt(sp.x, sp.z, 1);
+    return true;
+  }
+
   spawn(p, focus) {
     for (let tries = 0; tries < 15; tries++) {
       const a = Math.random() * Math.PI * 2, r = 25 + Math.random() * Math.random() * (TRAFFIC.radius * 0.5);
       const x = focus.x + Math.cos(a) * r, z = focus.z + Math.sin(a) * r;
       const t = blockAt(x, z);
       if (t === BLOCK.EMPTY || t === BLOCK.RIVER || t === BLOCK.MEGA) continue;
+      // Часть людей сидит на скамейках, ждёт автобус, торгует у тележки
+      if (!p.jog && Math.random() < 0.2 && this.trySpot(p, x, z)) return;
       p.block = [Math.floor((x + HALF) / CITY.block), Math.floor((z + HALF) / CITY.block)];
       p.s = Math.random() * PERIM;
       p.dirSign = Math.random() < 0.5 ? 1 : -1;
-      p.speed = 1.1 + Math.random() * 0.7;
+      p.speed = p.jog ? 2.6 + Math.random() * 0.8 : 1.1 + Math.random() * 0.7;
       p.state = 'walk';
       this.pathPoint(p, p.s, p.pos);
       p.pos.y = this.world.city.groundHeightAt(p.pos.x, p.pos.z, 1);
+      // Иногда — двое-трое остановились поболтать на тротуаре
+      if (!p.jog && Math.random() < 0.05) {
+        const group = [p];
+        for (const o of this.list) {
+          if (group.length >= 2 + (Math.random() < 0.5 ? 1 : 0)) break;
+          if (o.state === 'none' && o !== p && !o.jog) group.push(o);
+        }
+        if (group.length > 1) {
+          const cx0 = p.pos.x, cz0 = p.pos.z, t = 20 + Math.random() * 40;
+          group.forEach((o, k) => {
+            const a = k / group.length * Math.PI * 2 + Math.random() * 0.4;
+            o.state = 'idle'; o.pose = 'chat'; o.spot = null; o.timer = t + Math.random() * 5;
+            o.pos.set(cx0 + Math.sin(a) * 0.65, p.pos.y, cz0 + Math.cos(a) * 0.65);
+            o.heading = a + Math.PI;
+          });
+          return;
+        }
+      }
       // Иногда — парочка: второй идёт рядом, держась за руку
       if (Math.random() < 0.16) {
         const q = this.list.find((o) => o.state === 'none' && o !== p);
-        if (q) {
+        if (q && !p.jog) {
           q.state = 'walk'; q.lead = p; p.mate = q;
           q.block = p.block.slice(); q.s = p.s; q.dirSign = p.dirSign; q.speed = p.speed = 1.0 + Math.random() * 0.3;
           q.pos.copy(p.pos);
@@ -391,7 +495,7 @@ export class People {
 
   backToWalk(p) {
     p.state = 'walk';
-    p.speed = 1.1 + Math.random() * 0.7;
+    p.speed = p.jog ? 2.6 + Math.random() * 0.8 : 1.1 + Math.random() * 0.7;
     p.block = [Math.floor((p.pos.x + HALF) / CITY.block), Math.floor((p.pos.z + HALF) / CITY.block)];
     p.s = this.nearestS(p);
   }
@@ -440,7 +544,7 @@ export class People {
       const dx = focus.x - p.pos.x, dz = focus.z - p.pos.z, flat = Math.hypot(dx, dz), above = focus.y - p.pos.y;
 
       // Испугались пролетающего рядом героя
-      if ((p.state === 'walk' || p.state === 'watch' || p.state === 'gather') && dist < 20 && pSpeed > 70) this.scare(p, focus);
+      if ((p.state === 'walk' || p.state === 'watch' || p.state === 'gather' || p.state === 'idle') && dist < 20 && pSpeed > 70) this.scare(p, focus);
 
       // Реакции на героя
       // Испуг проходит, если герой спокойно стоит рядом — люди возвращаются посмотреть
@@ -495,9 +599,34 @@ export class People {
         p.heading = od > 1.5 ? Math.atan2(ox, oz) : Math.atan2(ahead.x - target.x, ahead.z - target.z);
         if (od > 1.5) p.s -= p.speed * p.dirSign * dt * 0.7; // пока догоняем маршрут, точка на нём почти ждёт
         p.pos.y = city.groundHeightAt(p.pos.x, p.pos.z, p.pos.y + 1);
-        p.phase += dt * p.speed * 4.5;
-        swing = Math.sin(p.phase) * 0.5;
-        armSwing = -swing * 0.7;
+        // Бегун — шире шаг, согнутые руки и лёгкое подпрыгивание
+        p.phase += dt * p.speed * (p.jog ? 3.0 : 4.5);
+        swing = Math.sin(p.phase) * (p.jog ? 0.75 : 0.5);
+        armSwing = -swing * (p.jog ? 0.9 : 0.7);
+        if (p.jog) { armLT = armRT = -0.7; p.pos.y += Math.abs(Math.cos(p.phase)) * 0.06; }
+        if (p.balloon) armRT = -0.6;
+      } else if (p.state === 'idle') {
+        // Сидят на скамейке, ждут автобус, болтают, торгуют у тележки
+        p.timer -= dt;
+        p.phase += dt;
+        const ph = p.phase + p.slot;
+        if (p.pose === 'sit') {
+          armLT = armRT = -0.75;
+          if (p.gesture < 0.3) { armRT = -1.3; phoneT = 1; lookT = -0.3; }
+          else if (p.gesture > 0.8) p.heading = p.spot.rot + Math.sin(ph * 0.25) * 0.5;
+        } else if (p.pose === 'wait') {
+          if (p.gesture < 0.5) { armRT = -1.45; phoneT = 1; lookT = -0.3; }
+          else p.heading = p.spot.rot + Math.sin(ph * 0.3) * 0.7;
+        } else if (p.pose === 'vendor') {
+          armLT = -0.9 + Math.sin(ph * 2.1) * 0.15; armRT = -0.9 + Math.sin(ph * 1.7 + 1) * 0.2;
+        } else {
+          // Разговор: кто-то жестикулирует, кто-то кивает
+          if (Math.sin(ph * 0.9) > 0.4) { armRT = -0.5 - Math.max(0, Math.sin(ph * 5)) * 0.3; armLT = -0.25; }
+          lookT = 0.05 + Math.sin(ph * 2.3) * 0.04;
+        }
+        if (p.balloon) armRT = -0.6;
+        p.pos.y = city.groundHeightAt(p.pos.x, p.pos.z, p.pos.y + 2) + (p.pose === 'sit' ? p.spot.y - HIP_Y * p.h : 0);
+        if (p.timer <= 0) { if (p.pose === 'sit') p.pos.y = city.groundHeightAt(p.pos.x, p.pos.z, p.pos.y + 2); this.backToWalk(p); }
       } else if (p.state === 'watch') {
         // Остановились, смотрят вверх; кто-то показывает пальцем
         p.timer -= dt;
@@ -620,7 +749,7 @@ export class People {
           else { armRT = -1.5; phoneT = 1; }
         }
       }
-      if (p.state === 'walk' || p.state === 'watch' || p.state === 'gather' || p.state === 'flee' || p.state === 'selfie' || p.state === 'stand' || p.state === 'actor') p.quat.setFromAxisAngle(UP, p.heading);
+      if (p.state === 'walk' || p.state === 'watch' || p.state === 'gather' || p.state === 'flee' || p.state === 'selfie' || p.state === 'stand' || p.state === 'actor' || p.state === 'idle') p.quat.setFromAxisAngle(UP, p.heading);
       // Плавные переходы жестов
       const k = Math.min(1, dt * 6);
       p.look += (lookT - p.look) * k;
@@ -640,7 +769,7 @@ export class People {
       if (f.t <= 0) f.s.visible = false;
     }
     for (const m of this.meshes) {
-      m.count = m === this.arms || m === this.legs ? this.drawN * 2 : this.drawN;
+      m.count = m.userData.paired ? this.drawN * 2 : this.drawN;
       m.instanceMatrix.needsUpdate = true;
       if (this.colorsDirty && m.instanceColor) m.instanceColor.needsUpdate = true;
     }
@@ -666,7 +795,11 @@ export class People {
     _m.compose(p.pos, p.quat, _s.set(p.h * w, p.h, p.h * w));
     this.torso.setMatrixAt(slot, _m);
     this.bag.setMatrixAt(slot, p.bag ? _m : _zero);
-    this.skirt.setMatrixAt(slot, p.skirt ? _m : _zero);
+    const sit = p.state === 'idle' && p.pose === 'sit';
+    this.skirt.setMatrixAt(slot, p.skirt && !sit ? _m : _zero);
+    this.coat.setMatrixAt(slot, p.coat ? _m : _zero);
+    this.stripes.setMatrixAt(slot, p.stripes ? _m : _zero);
+    this.balloon.setMatrixAt(slot, p.balloon ? _m : _zero);
     // Голова (с волосами) наклоняется назад, когда человек смотрит вверх; ширина плеч её не растягивает
     _m2.compose(_v.set(0, NECK_Y, 0), _q2.setFromAxisAngle(RX, -p.look), _s.set(1 / w, 1, 1 / w)).premultiply(_m);
     this.head.setMatrixAt(slot, _m2);
@@ -676,21 +809,28 @@ export class People {
     this.beard.setMatrixAt(slot, p.beard ? _m2 : _zero);
     this.glasses.setMatrixAt(slot, p.glasses ? _m2 : _zero);
     this.cap.setMatrixAt(slot, p.cap ? _m2 : _zero);
+    this.hat.setMatrixAt(slot, p.hat ? _m2 : _zero);
     _s.set(1 / w, 1, 1 / w);
     for (let k = 0; k < 2; k++) {
       const side = k === 0 ? 1 : -1;
-      _m2.compose(_v.set(side * 0.1, HIP_Y, 0), _q2.setFromAxisAngle(RX, swing * side), _s);
-      this.legs.setMatrixAt(slot * 2 + k, _m2.premultiply(_m));
+      _m2.compose(_v.set(side * 0.1, HIP_Y, 0), _q2.setFromAxisAngle(RX, sit ? 0 : swing * side), _s);
+      _m2.premultiply(_m);
+      this.legs.setMatrixAt(slot * 2 + k, sit ? _zero : _m2);
+      this.calf.setMatrixAt(slot * 2 + k, p.shorts && !sit ? _m2 : _zero);
+      this.legSit.setMatrixAt(slot * 2 + k, sit ? _m2 : _zero);
+      this.calfSit.setMatrixAt(slot * 2 + k, sit && p.shorts ? _m2 : _zero);
       // Руки: размах при ходьбе, жесты (поднять, показать, помахать)
       const lift = side > 0 ? p.armL : p.armR;
-      let rx = armSwing * side + lift, rz = 0;
+      let rx = (side < 0 && p.balloon ? 0 : armSwing * side) + lift, rz = 0;
       // Держатся за руки: рука тянется к партнёру
       if (p.holdSide === side && lift === 0) { rx = -0.12; rz = side * 0.38; }
       if (side < 0 && p.wave > 0.01) rz = -(0.35 + Math.sin(p.phase * 9) * 0.35) * p.wave;
       _e.set(rx, 0, rz + side * 0.06);
       _m2.compose(_v.set(side * 0.215, SHOULDER_Y, 0), _q2.setFromEuler(_e), _s);
       this.arms.setMatrixAt(slot * 2 + k, _m2.premultiply(_m));
+      this.bareArm.setMatrixAt(slot * 2 + k, p.tee ? _m2 : _zero);
       if (side < 0) this.phone.setMatrixAt(slot, p.phone > 0.4 ? _m2 : _zero);
+      else this.shop.setMatrixAt(slot, p.shop && p.state !== 'idle' ? _m2 : _zero);
     }
   }
 
@@ -859,5 +999,68 @@ export function makePersonGeometry() {
     part(new THREE.BoxGeometry(0.072, 0.01, 0.145).translate(0, -0.65, 0.0), 0x161618, 0),
     part(new THREE.BoxGeometry(0.062, 0.002, 0.128).translate(0, -0.644, 0.0), 0xa8dcff, 0),
   ]);
-  return { torso, head, hairShort, hairLong, hairTail, beard, glasses, arm, leg, bag, cap, skirt, phone };
+  // Голые руки ниже рукава футболки и икры ниже шорт — поверх рукава и штанины, цвет кожи
+  const bareArm = merge([
+    part(new THREE.CapsuleGeometry(0.053, 0.05, 2, 8).translate(0, -0.27, 0), 0xffffff, 1),
+    part(new THREE.CapsuleGeometry(0.049, 0.22, 3, 8).rotateX(-0.18).translate(0, -0.41, 0.025), 0xffffff, 1),
+  ]);
+  const calf = merge([
+    part(S(0.075, 8, 6, 1, 0.8, 1, 0, -0.46, 0.01), 0xffffff, 1),
+    part(new THREE.CylinderGeometry(0.07, 0.056, 0.36, 10).translate(0, -0.65, 0), 0xffffff, 1),
+  ]);
+  // Нога сидящего из бедра: бедро вперёд, колено, голень вниз, кроссовок; и голая голень поверх
+  const legSit = merge([
+    part(new THREE.CylinderGeometry(0.068, 0.088, 0.44, 10).rotateX(Math.PI / 2).translate(0, 0, 0.22), 0xffffff, 1),
+    part(S(0.07, 8, 6, 1, 1, 0.9, 0, 0, 0.45), 0xffffff, 1),
+    part(new THREE.CylinderGeometry(0.066, 0.052, 0.38, 10).translate(0, -0.2, 0.46), 0xffffff, 1),
+    part(new THREE.CapsuleGeometry(0.048, 0.15, 2, 8).rotateX(Math.PI / 2).scale(1.05, 0.8, 1).translate(0, -0.425, 0.505), 0x1c1a19, 0),
+    part(new THREE.BoxGeometry(0.104, 0.025, 0.26).translate(0, -0.465, 0.505), 0xe8e4dc, 0),
+  ]);
+  const calfSit = merge([
+    part(S(0.075, 8, 6, 1, 1, 0.9, 0, 0, 0.45), 0xffffff, 1),
+    part(new THREE.CylinderGeometry(0.07, 0.056, 0.34, 10).translate(0, -0.19, 0.46), 0xffffff, 1),
+  ]);
+  // Босые ступни поверх кроссовок (пляж) — стоя и сидя
+  const bareFoot = merge([
+    part(new THREE.CapsuleGeometry(0.053, 0.15, 2, 8).rotateX(Math.PI / 2).scale(1, 0.72, 1).translate(0, -0.865, 0.045), 0xffffff, 1),
+    part(new THREE.BoxGeometry(0.108, 0.03, 0.27).translate(0, -0.893, 0.045), 0xffffff, 1),
+  ]);
+  const bareFootSit = merge([
+    part(new THREE.CapsuleGeometry(0.053, 0.15, 2, 8).rotateX(Math.PI / 2).scale(1, 0.72, 1).translate(0, -0.435, 0.505), 0xffffff, 1),
+    part(new THREE.BoxGeometry(0.108, 0.03, 0.27).translate(0, -0.463, 0.505), 0xffffff, 1),
+  ]);
+  // Пальто до середины бедра: лацканы, пуговицы, карманы
+  const coat = merge([
+    part(new THREE.CylinderGeometry(0.212, 0.245, 0.8, 12).scale(1, 1, 0.7).translate(0, 1.04, 0), 0xffffff, 1),
+    part(S(0.212, 12, 5, 1.06, 0.45, 0.68, 0, 1.42, 0), 0xffffff, 1),
+    part(new THREE.BoxGeometry(0.05, 0.24, 0.012).rotateZ(0.32).translate(0.045, 1.3, 0.152), 0xbbbbbb, 1),
+    part(new THREE.BoxGeometry(0.05, 0.24, 0.012).rotateZ(-0.32).translate(-0.045, 1.3, 0.152), 0xbbbbbb, 1),
+    ...[1.12, 0.98, 0.84].map((y) => part(new THREE.BoxGeometry(0.02, 0.02, 0.01).translate(0, y, 0.168), 0x1a1a1a, 0)),
+    part(new THREE.BoxGeometry(0.09, 0.012, 0.01).translate(0.13, 0.86, 0.145).rotateY(0.3), 0x999999, 1),
+    part(new THREE.BoxGeometry(0.09, 0.012, 0.01).translate(-0.13, 0.86, 0.145).rotateY(-0.3), 0x999999, 1),
+  ]);
+  // Кофта в полоску: три полосы второго цвета по торсу
+  const stripes = merge([1.12, 1.24, 1.36].map((y) => {
+    const r = 0.165 + (y - 1.01) / 0.42 * 0.035 + 0.006;
+    return part(new THREE.CylinderGeometry(r, r, 0.04, 12, 1, true).scale(1, 1, 0.62).translate(0, y, 0), 0xffffff, 1);
+  }));
+  // Шляпа с полями и лентой
+  const hat = merge([
+    part(new THREE.CylinderGeometry(0.075, 0.09, 0.09, 12).translate(0, 0.29, -0.005), 0xffffff, 1),
+    part(new THREE.CylinderGeometry(0.16, 0.16, 0.012, 16).translate(0, 0.245, -0.005), 0xffffff, 1),
+    part(new THREE.CylinderGeometry(0.091, 0.091, 0.022, 12).translate(0, 0.258, -0.005), 0x222222, 0),
+  ]);
+  // Пакет с покупками у кисти левой руки
+  const shop = merge([
+    part(new THREE.BoxGeometry(0.2, 0.26, 0.09).translate(0, -0.83, 0.055), 0xffffff, 1),
+    part(new THREE.BoxGeometry(0.008, 0.11, 0.008).translate(0.05, -0.65, 0.055), 0x3a3a3a, 0),
+    part(new THREE.BoxGeometry(0.008, 0.11, 0.008).translate(-0.05, -0.65, 0.055), 0x3a3a3a, 0),
+  ]);
+  // Воздушный шарик на нитке — ребёнок держит его в правой руке
+  const balloon = merge([
+    part(new THREE.CylinderGeometry(0.004, 0.004, 1.4, 3).translate(-0.24, 1.6, 0.33), 0xdddddd, 0),
+    part(S(0.17, 12, 8, 1, 1.2, 1, -0.24, 2.45, 0.33), 0xffffff, 1),
+    part(new THREE.ConeGeometry(0.03, 0.05, 6).rotateX(Math.PI).translate(-0.24, 2.23, 0.33), 0xffffff, 1),
+  ]);
+  return { torso, head, hairShort, hairLong, hairTail, beard, glasses, arm, leg, bag, cap, skirt, phone, bareArm, calf, legSit, calfSit, bareFoot, bareFootSit, coat, stripes, hat, shop, balloon };
 }

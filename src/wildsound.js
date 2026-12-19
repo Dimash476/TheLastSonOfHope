@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MUSIC_VOLUME } from './audio.js';
-import { BIG_PARK, POND, RIVER_Z, RIVER_HALF_W, PLANE_HALF, HALF, DISTRICTS, BLOCK, blockAt, forestMask, sampleTerrain, islandSample } from './world/layout.js';
+import { BIG_PARK, POND, RIVER_Z, RIVER_HALF_W, PLANE_HALF, HALF, DISTRICTS, BLOCK, blockAt, forestMask, sampleTerrain, islandSample, cityShape, URBAN_K } from './world/layout.js';
 
 // Живые голоса мира поверх soundscape: всё синтезируется, без файлов.
 // Природа: листва на ветру, певчие птицы днём, совы и лягушки ночью, утки у воды,
@@ -141,7 +141,8 @@ export class WildSound {
     }
 
     // ---- город: собаки вдалеке, голуби, кафе, дети
-    const suburb = ss(r, 2100, 2900) * (1 - ss(r, HALF + 200, HALF + 1200)) * low;
+    const shapeK = cityShape(cam.x, cam.z);
+    const suburb = ss(shapeK, URBAN_K - 0.05, URBAN_K + 0.05) * (1 - ss(shapeK, 1, 1.15)) * low;
     if (suburb > 0.3 && this.ev('dogFar', 28, dt)) this.s.bark(this.around(cam, 55, 85, 0, 2), 0.8 + Math.random() * 0.6);
     const street = (a.amb.urban || 0) * (1 - ss(cam.y, 8, 40)) * (1 - rain);
     if (street * day > 0.3 && this.ev('coo', 9, dt)) this.coo(this.around(cam, 6, 22, 0, 4));

@@ -10,9 +10,10 @@ import { BODIES, CAP_NY, REGION, REGIONS, nearestBody, bodyGroundAt } from '../w
 // Точка старта: крыша в деловом центре (в степной столице он на левом берегу)
 const SPAWN = { x: 0, z: 0 };
 
-const _qI = new THREE.Quaternion();
-const CAPE_INERTIA = 0.6;  // доля поворота тела, которую плащ «не замечает» (инерция ткани)
-const CAPE_LAG = 0.12;     // рад за кадр: больше этого плащ от поворота тела не отстаёт
+const CAPE_AIR = 70;       // м/с: встречный поток для плаща не сильнее этого (дальше ткань и так вытянута по потоку)
+const CAPE_INERT = 20;     // м/с²: инерция разгона и торможения для плаща не сильнее этого
+const CAPE_HOVER = 20, CAPE_LIFT = 10;   // зависание: медленнее CAPE_HOVER м/с — поток снизу до CAPE_LIFT м/с
+const CAPE_FWD = 4;        // м/с²: вперёд, на грудь, инерция и поток тянут ткань не сильнее этого (отброс спиной, торможение)
 // Галактический уровень (W + Shift + Tab): разгон и торможение — во столько-то раз за секунду (по логарифму)
 const GAL_RUSH_K = Math.log(P.galaxySpeed / P.spaceBoostSpeed) / P.galaxyRush;
 const GAL_BRAKE_K = Math.log(P.galaxySpeed / P.starSpeed) / P.galaxyBrake;
@@ -468,33 +469,31 @@ export class Player {
     if (this.punchT > (this.punchLen ?? P.punchDuration) * (1 + this.punchPower * 0.5)) this.punchT = -1;
   }
 
-  // Плащ: гравитация и встречный поток в системе координат персонажа
+  // Плащ: тяжесть с инерцией (м/с²) и встречный поток (м/с) в осях персонажа; повороты тела ткань
+  // догоняет сама — она считается в мировых осях (cape.js)
   updateCloth(dt) {
-    {
-      const inv = this.root.quaternion.clone().invert();
-      const g = new THREE.Vector3(0, -14, 0).applyQuaternion(inv);
-      const sp = this.vel.length();
-      const wind = sp > 0.5 ? this.vel.clone().multiplyScalar(-Math.min(75, sp * 0.8) / sp).applyQuaternion(inv) : new THREE.Vector3();
-      // Ветер сцены (сюжет: плащ на галерее маяка), в мировых осях
-      if (this.capeWind) wind.add(this.capeWind.clone().applyQuaternion(inv));
-      // Инерция: при торможении и разгоне ткань «отстаёт». Сила меньше гравитации —
-      // плащ подаётся вперёд, но не перелетает через голову
-      if (this.prevVel && dt > 1e-4) {
-        const acc = this.vel.clone().sub(this.prevVel).divideScalar(dt).clampLength(0, 10);
-        wind.addScaledVector(acc.applyQuaternion(inv), -1);
-      }
-      this.prevVel = (this.prevVel || new THREE.Vector3()).copy(this.vel);
-      // Поворот тела за кадр: ткань почти не поворачивается вместе с ним (инерция)
-      const frameRot = this.prevRootQ ? inv.clone().multiply(this.prevRootQ) : null;
-      // Рывок корпуса (сцена боя ставит позу сразу, кувырок от удара) ткань не отстаёт больше чем на CAPE_LAG:
-      // иначе при развороте на 180° она оставалась в мире и оказывалась у героя на груди
-      if (frameRot) {
-        const ang = 2 * Math.acos(Math.min(1, Math.abs(frameRot.w)));
-        frameRot.slerp(_qI, 1 - (ang > 1e-4 ? Math.min(CAPE_INERTIA, CAPE_LAG / ang) : CAPE_INERTIA));
-      }
-      this.prevRootQ = (this.prevRootQ || new THREE.Quaternion()).copy(this.root.quaternion);
-      this.model.updateCape(dt, g, wind, this.grounded, frameRot);
-    }
+    const inv = this.root.quaternion.clone().invert();
+    // Инерция: при разгоне и торможении ткань отстаёт
+    const inert = new THREE.Vector3();
+    if (this.prevVel && dt > 1e-4) inert.copy(this.prevVel).sub(this.vel).divideScalar(dt).clampLength(0, CAPE_INERT);
+    this.prevVel = (this.prevVel || new THREE.Vector3()).copy(this.vel);
+    const sp = this.vel.length();
+    const air = sp > 0.05 ? this.vel.clone().multiplyScalar(-Math.min(sp, CAPE_AIR) / sp) : new THREE.Vector3();
+    // Ветер сцены (сюжет: плащ на галерее маяка), в мировых осях
+    if (this.capeWind) air.add(this.capeWind);
+    // Зависание в небе: снизу подпирает поток, и плащ раскрывается колоколом. Набирается за ~1,5 с —
+    // на развороте герой лишь на миг медленный, и плащ не должен взлетать флагом
+    const hover = !this.grounded && !this.capeWind && sp < CAPE_HOVER ? 1 - sp / CAPE_HOVER : 0;
+    this.capeHover = Math.min(hover, (this.capeHover || 0) + dt / 1.5);
+    air.y += CAPE_LIFT * this.capeHover;
+    inert.applyQuaternion(inv);
+    air.applyQuaternion(inv);
+    // Вперёд (+Z — грудь) инерция почти не тянет, поток с тыла слабеет: иначе, когда героя отбросило
+    // спиной или он резко тормозит, плащ ложится ему на грудь и голову
+    if (inert.z > CAPE_FWD) inert.z = CAPE_FWD;
+    if (air.z > 0) air.z *= 0.3;
+    const g = new THREE.Vector3(0, -9.8, 0).applyQuaternion(inv).add(inert);
+    this.model.updateCape(dt, g, air, this.grounded);
   }
 
   // Торможение, м/с²: в атмосфере — сила полёта (~80 g) + сопротивление воздуха,

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { HALF, PLANE_HALF, QUAY_X, BIG_PARK } from './world/layout.js';
+import { EAST, PLANE_HALF, QUAY_X, BIG_PARK } from './world/layout.js';
 
 // Живой звук мира поверх базового движка (audio.js):
 // полёт (хлопанье плаща, гул сверхзвука, «вжух» мимо зданий, тишина и гул космоса),
@@ -399,7 +399,7 @@ export class Soundscape {
     this.nextGull -= dt;
     if (!paused && this.nextGull <= 0) {
       this.nextGull = 2.5 + Math.random() * 6;
-      const port = !away && Math.hypot(cam.x - (HALF - 60), 0) < 450 && Math.abs(cam.z) < HALF + 200 && cam.y < 250;
+      const port = !away && Math.hypot(cam.x - (EAST - 60), 0) < 450 && Math.abs(cam.z) < EAST + 200 && cam.y < 250;
       if ((port || (overSea && cam.y < 400)) && env.night < 0.6) this.gull(_v.set(cam.x + (Math.random() - 0.5) * 80, cam.y + 20, cam.z + (Math.random() - 0.5) * 80).clone());
     }
   }

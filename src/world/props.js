@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
-import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, inMega, riverZAt, riverHWAt } from './layout.js';
+import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, inMega, riverZAt, riverHWAt, urbanAt } from './layout.js';
 
 const CELL = 60;
 const CHUNK = 200;
 const LAMP_VIEW = 650; // дальше этого фонари не рисуем (их слишком много)
+const STATION_VIEW = 1800; // заправки дальше — меньше пары пикселей, не рисуем
+const STATION_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
@@ -32,16 +34,16 @@ export class Props {
     const pole = makeLampGeometry();
     const bulb = new THREE.BoxGeometry(0.4, 0.1, 0.6).translate(0, 7.62, 1.6);
     const mat = new THREE.MeshStandardMaterial({ color: 0x4a4e54, roughness: 0.5, metalness: 0.7 });
-    const lim = CITY.urbanHalf;
+    // Фонари — вдоль улиц плотного города (по любую сторону улицы)
+    const nearUrban = (line, seg) => urbanAt(seg + 50, line + 1) || urbanAt(seg + 50, line - 1) || urbanAt(line + 1, seg + 50) || urbanAt(line - 1, seg + 50);
     const inPark = (x, z) => (x > BIG_PARK.minX + 12 && x < BIG_PARK.maxX - 12 && z > BIG_PARK.minZ + 12 && z < BIG_PARK.maxZ - 12) || !!inMega(x, z, 12);
     const groups = new Map();
     const offset = CITY.road / 2 + 0.8;
     for (let k = 0; k <= CITY.grid; k++) {
       const line = -HALF + k * CITY.block;
-      if (Math.abs(line) > lim) continue;
       const wet = (x, z) => Math.abs(z - riverZAt(x)) < riverHWAt(x) + 2;
       for (let seg = -HALF; seg < HALF; seg += CITY.block) {
-        if (seg < -lim || seg >= lim) continue;
+        if (!nearUrban(line, seg)) continue;
         for (const t of [33, 66]) {
           for (const side of [-1, 1]) {
             // Фонари вдоль дорог по X (z = line) и по Z (x = line)
@@ -117,8 +119,7 @@ export class Props {
   createStation(spot) {
     const w = Math.min(spot.w, 34), d = Math.min(spot.d, 26);
     const geo = makeStationGeometry(w, d);
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, STATION_MAT);
     mesh.position.set(spot.x, 0, spot.z);
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
@@ -189,6 +190,7 @@ export class Props {
       c.m.visible = c.b.visible = v;
       c.pool.visible = v && this.night > 0.05;
     }
+    for (const st of this.stations) st.mesh.visible = st.alive && Math.hypot(st.x - camPos.x, st.z - camPos.z) < STATION_VIEW + camPos.y;
   }
 
   setNight(k) {

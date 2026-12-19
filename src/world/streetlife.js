@@ -2,18 +2,19 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, BLOCK, blockAt, inMega, riverZAt, riverHWAt } from './layout.js';
+import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, BLOCK, blockAt, inMega, riverZAt, riverHWAt, urbanAt } from './layout.js';
 import { VEHICLE_TYPES, createVehicleMaterial } from './vehicles.js';
 
 // Уличная жизнь: светофоры на перекрёстках, скамейки, урны, гидранты, остановки
-// с подсвеченной рекламой. Всё статичное и инстансное, рисуется только рядом
+// с подсвеченной рекламой, тележки с едой, газетные автоматы, почтовые ящики, кадки
+// с цветами, прокатные самокаты, столбики у бордюра. Всё статичное и инстансное, рисуется только рядом
 // с камерой. Светофоры переключаются прямо в шейдере (без работы процессора).
 
-const CHUNK = 250;
+const CHUNK = 500;   // крупнее — меньше вызовов отрисовки (видимость считаем от ближнего края участка)
 const VIEW = 600;
 // Мелочь (урны, скамейки, знаки, велосипеды, столики) вдали меньше пикселя — рисуем ближе,
 // а тени от неё — только рядом (дальше они всё равно не различимы)
-const SMALL = new Set(['bin', 'hydrant', 'bench', 'signRound', 'signBlue', 'bikes', 'cafe']);
+const SMALL = new Set(['bin', 'hydrant', 'bench', 'signRound', 'signBlue', 'bikes', 'cafe', 'cart', 'news', 'mailbox', 'planter', 'scooters', 'bollards']);
 const SMALL_VIEW = 480;
 const SHADOW_NEAR = 130;
 const _m = new THREE.Matrix4();
@@ -46,14 +47,15 @@ export class StreetLife {
     };
     const inPark = (x, z) => (x > BIG_PARK.minX + 12 && x < BIG_PARK.maxX - 12 && z > BIG_PARK.minZ + 12 && z < BIG_PARK.maxZ - 12) || !!inMega(x, z, 12);
     const onBridge = (x, z) => Math.abs(z - riverZAt(x)) < riverHWAt(x) + 4;
-    const lim = CITY.urbanHalf;
+    // Участок улицы (линия сетки line, отрезок seg..seg+block) у плотного города — по любую сторону
+    const nearUrban = (line, seg) => urbanAt(seg + 50, line + 1) || urbanAt(seg + 50, line - 1) || urbanAt(line + 1, seg + 50) || urbanAt(line - 1, seg + 50);
     const rnd = mulberry32(CITY.seed + 51);
     const curb = CITY.road / 2, walk = CITY.road / 2 + CITY.sidewalk;
 
     // Светофоры: на каждом перекрёстке центра — 4 столба по углам
     for (let k = 0; k <= CITY.grid; k++) for (let l = 0; l <= CITY.grid; l++) {
       const x = -HALF + k * CITY.block, z = -HALF + l * CITY.block;
-      if (Math.max(Math.abs(x), Math.abs(z)) > lim || inPark(x, z) || onBridge(x, z)) continue;
+      if ((!urbanAt(x + 1, z + 1) && !urbanAt(x - 1, z - 1)) || inPark(x, z) || onBridge(x, z)) continue;
       if (blockAt(x + 1, z + 1) !== BLOCK.URBAN && blockAt(x - 1, z - 1) !== BLOCK.URBAN) continue;
       const o = curb + 0.9;
       // Каждый столб смотрит навстречу своему потоку машин
@@ -68,9 +70,8 @@ export class StreetLife {
     // Скамейки, урны, гидранты, остановки — вдоль тротуаров
     for (let k = 0; k <= CITY.grid; k++) {
       const line = -HALF + k * CITY.block;
-      if (Math.abs(line) > lim) continue;
       for (let seg = -HALF; seg < HALF; seg += CITY.block) {
-        if (seg < -lim || seg >= lim) continue;
+        if (!nearUrban(line, seg)) continue;
         for (const side of [-1, 1]) for (const axis of [0, 1]) {
           for (const t of [18, 50, 82]) {
             const a = seg + t;
@@ -86,10 +87,16 @@ export class StreetLife {
               // Велопарковка рядом с остановкой
               const b2 = a + 6;
               add('bikes', axis === 0 ? b2 : line + side * (walk - 1.2), axis === 0 ? line + side * (walk - 1.2) : b2, rot);
-            } else if ((t === 18 || t === 82) && r > 0.86) add('cafe', px(walk - 1.4), pz(walk - 1.4), rot);
+            } else if (t === 50 && r < 0.2) add('cart', px(walk - 1.7), pz(walk - 1.7), rot);
+            else if ((t === 18 || t === 82) && r > 0.86) add('cafe', px(walk - 1.4), pz(walk - 1.4), rot);
             else if (r < 0.32) add('bench', px(walk - 0.7), pz(walk - 0.7), rot);
             else if (r < 0.5) add('bin', px(curb + 1.4), pz(curb + 1.4), rot);
             else if (r < 0.58) add('hydrant', px(curb + 0.9), pz(curb + 0.9), rot);
+            else if (r < 0.66) add('planter', px(walk - 0.6), pz(walk - 0.6), rot);
+            else if (r < 0.71) add('news', px(curb + 0.8), pz(curb + 0.8), rot);
+            else if (r < 0.75) add('mailbox', px(curb + 0.8), pz(curb + 0.8), rot);
+            else if (r < 0.79) add('scooters', px(curb + 1.1), pz(curb + 1.1), rot);
+            else if (r < 0.83) add('bollards', px(curb + 0.35), pz(curb + 0.35), rot);
           }
         }
       }
@@ -100,9 +107,8 @@ export class StreetLife {
     const typeOf = Object.fromEntries(VEHICLE_TYPES.map((t) => [t.name, t]));
     for (let k = 0; k <= CITY.grid; k++) {
       const line = -HALF + k * CITY.block;
-      if (Math.abs(line) > lim) continue;
       for (let seg = -HALF; seg < HALF; seg += CITY.block) {
-        if (seg < -lim || seg >= lim) continue;
+        if (!nearUrban(line, seg)) continue;
         for (const side of [-1, 1]) for (const axis of [0, 1]) {
           for (const t of [24, 36, 64, 76]) {
             if (rnd() > 0.22) continue;
@@ -177,10 +183,12 @@ export class StreetLife {
   update(dt, camPos) {
     this.uTime.value += dt;
     for (const c of this.chunks) {
-      const d = Math.hypot(c.x - camPos.x, c.z - camPos.z), v = camPos.y < 900 && d < VIEW;
+      const d = Math.hypot(c.x - camPos.x, c.z - camPos.z);
       const dn = Math.max(0, d - CHUNK * 0.71);   // до ближайшего края участка
+      // Дальность — как у прежних участков по 250 м (их край был в ~180 м от центра)
+      const near = dn + 180, v = camPos.y < 900 && near < VIEW;
       for (const m of c.meshes) {
-        m.visible = v && (!m.userData.small || d < (this.smallView ?? SMALL_VIEW) + camPos.y);
+        m.visible = v && (!m.userData.small || near < (this.smallView ?? SMALL_VIEW) + camPos.y);
         m.castShadow = m.userData.shadow && (!m.userData.small || dn < SHADOW_NEAR);
       }
     }
@@ -264,7 +272,48 @@ function makeGeometries() {
     bikes.push(part(B(0.04, 0.5, 0.04, x, 0.6, -0.2).rotateX(0.2), 0x1c1c1c));
     bikes.push(part(B(0.5, 0.04, 0.04, x, 0.95, 0.42), 0x1c1c1c));
   }
-  return { signal, bench, bin, hydrant, stop, cafe, signRound, signBlue, bikes: M(bikes) };
+  // Тележка с едой: короб на колёсах с полосой, прилавок, витрина, светящееся меню, полосатый зонт
+  const wheel = (x, z, r) => part(new THREE.CylinderGeometry(r, r, 0.07, 12).rotateX(Math.PI / 2).translate(x, r, z), 0x1c1c1c);
+  const cart = M([
+    part(B(1.6, 0.85, 0.8, 0, 0.78, 0), 0xece6d8), part(B(1.62, 0.14, 0.82, 0, 0.95, 0), 0xc23a2b),
+    part(B(1.72, 0.05, 0.9, 0, 1.23, 0), 0x9aa0a6),
+    part(B(0.75, 0.34, 0.5, -0.35, 1.43, 0.05), 0xbfd8e0), part(B(0.77, 0.04, 0.52, -0.35, 1.61, 0.05), 0x9aa0a6),
+    part(B(0.36, 0.3, 0.3, 0.45, 1.41, 0.1), 0x8a8d92),
+    part(B(0.62, 0.42, 0.03, 0.2, 0.72, -0.41), 0xffffff, 0, 1),
+    wheel(-0.55, 0.42, 0.28), wheel(-0.55, -0.42, 0.28), wheel(0.6, 0.42, 0.12), wheel(0.6, -0.42, 0.12),
+    part(B(0.04, 0.04, 0.7, 0.95, 1.0, 0), 0x8a8d92), part(B(0.16, 0.04, 0.04, 0.88, 1.0, 0.33), 0x8a8d92), part(B(0.16, 0.04, 0.04, 0.88, 1.0, -0.33), 0x8a8d92),
+    part(C(0.025, 1.5, 0, 2.0, 0, 6), 0xdddddd),
+    ...Array.from({ length: 8 }, (_, k) => part(new THREE.ConeGeometry(1.25, 0.42, 2, 1, true, k * Math.PI / 4, Math.PI / 4).translate(0, 2.85, 0), k % 2 ? 0xf1ece0 : 0xc23a2b)),
+  ]);
+  // Два газетных автомата: синий и жёлтый, с окошком
+  const box = (x, color) => [part(B(0.44, 0.7, 0.4, x, 0.55, 0), color), part(B(0.46, 0.05, 0.42, x, 0.92, 0), color),
+    part(B(0.34, 0.26, 0.02, x, 0.68, 0.21), 0xd8d6cc), part(B(0.06, 0.2, 0.06, x - 0.15, 0.1, 0), METAL), part(B(0.06, 0.2, 0.06, x + 0.15, 0.1, 0), METAL)];
+  const news = M([...box(-0.25, 0x1f5aa6), ...box(0.25, 0xd9a320)]);
+  // Почтовый ящик: синий короб на ножке с полукруглым верхом и щелью
+  const mailbox = M([
+    part(B(0.12, 0.45, 0.12, 0, 0.22, 0), 0x16305e),
+    part(B(0.5, 0.6, 0.42, 0, 0.75, 0), 0x1d3f8f),
+    part(new THREE.CylinderGeometry(0.25, 0.25, 0.42, 12).rotateX(Math.PI / 2).translate(0, 1.04, 0), 0x1d3f8f),
+    part(B(0.3, 0.04, 0.02, 0, 1.0, 0.22), 0x0b1530),
+  ]);
+  // Бетонная кадка с кустами и цветами
+  const pl = [part(B(1.8, 0.55, 0.8, 0, 0.275, 0), 0x9c968c), part(B(1.86, 0.05, 0.86, 0, 0.57, 0), 0xb3ada2), part(B(1.7, 0.04, 0.7, 0, 0.56, 0), 0x3b2a1c)];
+  for (const x of [-0.55, 0, 0.55]) pl.push(part(new THREE.IcosahedronGeometry(0.34, 1).scale(1, 0.85, 1).translate(x, 0.82, 0), x ? 0x3d6b2b : 0x46752e));
+  const FL = [0xe63946, 0xffd166, 0xe76f9a, 0xffffff, 0xf4a261];
+  for (let k = 0; k < 12; k++) pl.push(part(new THREE.OctahedronGeometry(0.07).translate(-0.8 + k * 0.145, 0.68 + (k % 3) * 0.04, k % 2 ? 0.27 : -0.27), FL[k % FL.length]));
+  const planter = M(pl);
+  // Два прокатных самоката на подножках (немного наклонены)
+  const scooter = (x, color, lean) => [
+    part(B(0.13, 0.04, 0.68, 0, 0.11, 0), 0x1c1c1c),
+    part(B(0.04, 0.95, 0.04, 0, 0.58, 0.3), color), part(B(0.44, 0.035, 0.035, 0, 1.05, 0.3), 0x1c1c1c),
+    part(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10).rotateZ(Math.PI / 2).translate(0, 0.09, 0.32), 0x1c1c1c),
+    part(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10).rotateZ(Math.PI / 2).translate(0, 0.09, -0.32), 0x1c1c1c),
+  ].map((g) => g.rotateZ(lean).translate(x, 0, 0));
+  const scooters = M([...scooter(-0.3, 0x2fbf71, 0.1), ...scooter(0.35, 0xff6b1a, -0.08)]);
+  // Столбики у бордюра со светоотражающей полосой
+  const bollards = M([-1.3, 0, 1.3].flatMap((x) => [part(C(0.1, 0.85, x, 0.425, 0, 10), 0x2b2e32), part(C(0.105, 0.07, x, 0.72, 0, 10), 0xd0d0d0),
+    part(new THREE.SphereGeometry(0.1, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2).translate(x, 0.85, 0), 0x2b2e32)]));
+  return { signal, bench, bin, hydrant, stop, cafe, signRound, signBlue, bikes: M(bikes), cart, news, mailbox, planter, scooters, bollards };
 }
 
 function createStreetMaterial(uNight, uTime) {

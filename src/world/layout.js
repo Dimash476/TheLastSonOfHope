@@ -10,11 +10,17 @@ export const BLOCK = {
   BIGPARK: 5, INDUSTRIAL: 6, PORT: 7, STADIUM: 8, BEACH: 9, MEGA: 10,
 };
 
-export const HALF = CITY.grid * CITY.block * 0.5;          // 4400 м — край сетки
-export const PLANE_HALF = HALF + 250;                      // плоская «городская» земля
+export const HALF = CITY.grid * CITY.block * 0.5;          // 9600 м — край сетки
+// Восточный край города — набережная (прежний край сетки 8,8 км): за ней море, пляж, пирс, остров.
+// Город растёт на запад, север и юг; на восток сетка уходит в море и там пустая
+export const EAST = 4400;
+export const PLANE_HALF = HALF + 250;                      // плоская «городская» земля (на востоке — до EAST + 250)
 export const RIVER_Z = -HALF + CITY.riverRow * CITY.block + CITY.block / 2; // центр русла
 export const RIVER_HALF_W = CITY.block / 2 - CITY.road / 2 - CITY.sidewalk; // 38 м
-export const QUAY_X = HALF + CITY.road / 2 + CITY.sidewalk + 12; // набережная: восточнее — море
+export const QUAY_X = EAST + CITY.road / 2 + CITY.sidewalk + 12; // набережная: восточнее — море
+// «Расстояние» в форме городской плоскости: меньше PLANE_HALF — под городом (плоская земля),
+// больше — за его неровным краем (PLANE_HALF + метры до края). Считается по CITY_SDF ниже
+export const cityD = (x, z) => PLANE_HALF + citySDF(x, z);
 export const SEA_BED = -14;
 
 // Районы (центры и радиусы, м). Центры новых районов — в центрах кварталов.
@@ -27,15 +33,36 @@ export const DISTRICTS = {
   oldtown: { x: -1100, z: 1000, r: 450 },
   sleeper: { x: -2250, z: 2350, r: 760 },              // спальный район: панельные корпуса и дворы
   campus: { x: 850, z: -2550, r: 250 },                // университетский городок
+  // Новые районы большого города (14 декабря): в духе Нью-Йорка — кирпич и известняк, уступы
+  // ар-деко, шпили; «Футура» — стеклянные башни, сужающиеся кверху, как в новых азиатских столицах
+  manhattan: { x: -4200, z: 1350, r: 1000, h: 380, style: 'deco' },
+  uptown: { x: 600, z: -4300, r: 650, h: 270, style: 'deco' },
+  futura: { x: -5600, z: -2600, r: 750, h: 470, style: 'future' },
+  // Ещё шире (14 декабря): «Гудзон» — каменный Нью-Йорк на дальнем западе по обоим берегам реки,
+  // «Гавань» — стеклянные башни у порта на северо-востоке, «Сенчури» — стеклянный центр
+  // среди калифорнийского юга
+  hudson: { x: -7050, z: 750, r: 800, h: 430, style: 'deco' },
+  harbor: { x: 2650, z: -3050, r: 550, h: 360, style: 'future' },
+  century: { x: -2850, z: 5250, r: 600, h: 260, style: 'future' },
 };
+const STYLED = Object.values(DISTRICTS).filter((D) => D.style);
+// Стиль застройки: у районов-кластеров свой; центр — наполовину нью-йоркский; юг у моря — Калифорния
+export function styleAt(x, z) {
+  const d = DISTRICTS;
+  for (const D of STYLED) if (Math.hypot(x - D.x, z - D.z) < D.r * 1.15) return D.style;
+  if (Math.hypot(x - d.newcity.x, z - d.newcity.z) < d.newcity.r * 1.2) return 'future';
+  if (Math.hypot(x - d.downtown.x, z - d.downtown.z) < d.downtown.r * 1.6 || Math.hypot(x - d.midtown.x, z - d.midtown.z) < d.midtown.r * 1.4) return 'deco';
+  if (z > 3200) return 'cal';
+  return null;
+}
 // Телебашня «Надежда» — на своей площади у южного берега реки (центр квартала)
 export const TV_TOWER = { x: -1650, z: 450 };
 export const LANDMARK = { x: -50, z: -150 };                // главный небоскрёб
 export const BIG_PARK = { minX: -700, minZ: -1500, maxX: -300, maxZ: -1100 };
 export const POND = { x: -500, z: -1300, r: 58 };
 export const STADIUM = { x: 850, z: 950 };
-// Городской пляж на юго-востоке: от прибрежной улицы (x = HALF − 100) песок уходит в море
-export const BEACH = { x0: HALF - 100 + CITY.road / 2 + CITY.sidewalk, minZ: 2000, maxZ: HALF, x1: PLANE_HALF };
+// Городской пляж на юго-востоке: от прибрежной улицы (x = EAST − 100) песок уходит в море
+export const BEACH = { x0: EAST - 100 + CITY.road / 2 + CITY.sidewalk, minZ: 2000, maxZ: EAST, x1: EAST + 250 };
 export const inBeach = (x, z) => x > BEACH.x0 - 0.5 && z > BEACH.minZ && z < BEACH.maxZ && x < BEACH.x1 + 400;
 // Пирс развлечений: от набережной над пляжем в море, в конце — широкая площадка с аттракционами
 export const PIER = { z: 2750, len: 370, w: 18, platFrom: 230, platW: 66 };
@@ -44,16 +71,22 @@ export function pierDeckY(x) {
   const t = x - BEACH.x0;
   return t < 110 ? 0.3 + t * 0.034 : 4.04;
 }
-// Профиль пляжа: почти ровный сухой песок, потом пологий спуск под воду
-export function beachHeight(x) {
-  const t = Math.max(0, x - BEACH.x0);
+// Кромка воды не по линейке: пологие бухточки, а к концам пляж сужается к набережной.
+// Сдвиг профиля пляжа к морю (м) в точке z
+export function beachShift(z) {
+  const ends = Math.min(1, smoothstep(BEACH.minZ + 320, BEACH.minZ, z) + smoothstep(BEACH.maxZ - 320, BEACH.maxZ, z));
+  return Math.sin(z * 0.0045) * 24 + Math.sin(z * 0.013 + 1.3) * 8 - ends * 70;
+}
+// Профиль пляжа: почти ровный сухой песок, потом пологий спуск под воду (z — с изгибом кромки)
+export function beachHeight(x, z = null) {
+  const t = Math.max(0, x - BEACH.x0 - (z === null ? 0 : beachShift(z)));
   return t < 90 ? -0.05 - t * 0.004 : -0.41 - (t - 90) * 0.026;
 }
 
 // Городки вдали (центры кратны 100 м — дороги совпадают с сеткой шейдера)
 export const TOWNS = [
-  { x: -8000, z: -6000, grid: 10, seed: 11 },
-  { x: -3000, z: 10000, grid: 8, seed: 22 },
+  { x: -13500, z: -7000, grid: 10, seed: 11 },
+  { x: -3000, z: 11600, grid: 8, seed: 22 },
   { x: 9000, z: -11000, grid: 6, seed: 33 },
   { x: -11500, z: 1500, grid: 8, seed: 44 },
   { x: 1500, z: -14500, grid: 6, seed: 55 },
@@ -72,6 +105,35 @@ export const inOldTown = (x, z) => inCircle(x, z, DISTRICTS.oldtown);
 export const inSleeper = (x, z) => inCircle(x, z, DISTRICTS.sleeper);
 export const inCampus = (x, z) => inCircle(x, z, DISTRICTS.campus);
 export const inNewCity = (x, z) => inCircle(x, z, DISTRICTS.newcity);
+// Районы башен, которые застраиваются сплошь, где бы ни прошёл край города
+const inTallDistrict = (x, z) => inNewCity(x, z) || STYLED.some((D) => inCircle(x, z, D));
+
+// ---------------------------------------------------------------- форма города
+// Город не квадрат: неровный контур с выступами и заливами зелени (0 — центр, 1 — край застройки).
+// Шум по углу берётся на окружности — без шва
+export const URBAN_K = 0.68;   // ближе — плотный город, дальше — пригород
+export function cityShape(x, z) {
+  const a = Math.atan2(z, x), ca = Math.cos(a), sa = Math.sin(a);
+  const R = 8300 + (fbm(ca * 1.4 + 5.3, sa * 1.4 - 2.1, 3) - 0.5) * 4200 + (fbm(ca * 4.1 - 1.7, sa * 4.1 + 8.8, 2) - 0.5) * 1500;
+  // Вокруг районов-кластеров город разрастается сам: башни не стоят островом среди полей
+  let pull = 0;
+  for (const D of STYLED) pull = Math.max(pull, Math.exp(-((Math.hypot(x - D.x, z - D.z) / (D.r * 2.4)) ** 2)));
+  return Math.hypot(x, z) / R + (fbm(x * 0.0006 + 2.2, z * 0.0006 - 6.4, 3) - 0.5) * 0.22 - pull * 0.45;
+}
+// Зелёные клинья внутри пригородов: рощи и луга без улиц
+const greenWedge = (x, z) => fbm(x * 0.00045 - 9.1, z * 0.00045 + 3.7, 3) > 0.62;
+// Форма по кварталам (центр квартала) — для фонарей, светофоров и прочего по всей сетке
+const SHAPE = (() => {
+  const g = CITY.grid, a = new Float32Array(g * g);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) a[j * g + i] = cityShape(-HALF + (i + 0.5) * CITY.block, -HALF + (j + 0.5) * CITY.block);
+  return a;
+})();
+// Плотный город в точке: квартал ближе URBAN_K к центру формы и не за набережной
+export function urbanAt(x, z) {
+  const i = Math.floor((x + HALF) / CITY.block), j = Math.floor((z + HALF) / CITY.block);
+  if (i < 0 || j < 0 || i >= CITY.grid || j >= CITY.grid || x > EAST) return false;
+  return SHAPE[j * CITY.grid + i] < URBAN_K;
+}
 
 // ---------------------------------------------------------------- кварталы
 export const blockTypes = (() => {
@@ -83,16 +145,22 @@ export const blockTypes = (() => {
     if (j === CITY.riverRow) type = BLOCK.RIVER;
     else if (inRect(cx, cz, BIG_PARK)) type = BLOCK.BIGPARK;
     else if (Math.abs(cx - STADIUM.x) < 50 && Math.abs(cz - STADIUM.z) < 50) type = BLOCK.STADIUM;
-    else if (cx > HALF - 100 && cz > BEACH.minZ && cz < BEACH.maxZ) type = BLOCK.BEACH; // пляж
-    else if (cx > HALF - 100) type = BLOCK.PORT;                                   // последняя колонна у моря
-    else if (cx > HALF - 700 && cz > -(HALF - 300) && cz < 1400) type = BLOCK.INDUSTRIAL; // промзона у порта
+    else if (cx > EAST) type = BLOCK.EMPTY;                                         // за набережной — море
+    else if (cx > EAST - 100 && cz > BEACH.minZ && cz < BEACH.maxZ) type = BLOCK.BEACH; // пляж
+    else if (cx > EAST - 100 && Math.abs(cz) < EAST) type = BLOCK.PORT;            // последняя колонна у моря
+    else if (cx > EAST - 700 && cz > -(EAST - 300) && cz < 1400) type = BLOCK.INDUSTRIAL; // промзона у порта
     else if (inCampus(cx, cz)) type = BLOCK.URBAN;                                  // кампус — сплошь корпуса и дворы
     else if (inSleeper(cx, cz)) type = rnd() < 0.08 ? BLOCK.PARK : BLOCK.URBAN;     // спальный район (и скверы)
-    else if (inNewCity(cx, cz)) type = BLOCK.URBAN;                                 // «новый сити» среди пригорода
+    else if (inTallDistrict(cx, cz)) type = BLOCK.URBAN;                            // «новый сити», «Манхэттен», «Футура»
     // Набережные: по обоим берегам реки в центре — полосы скверов вместо застройки
     else if (Math.abs(j - CITY.riverRow) === 1 && Math.abs(cx) < RIVERSIDE_HALF) type = BLOCK.PARK;
-    else if (Math.max(Math.abs(cx), Math.abs(cz)) < CITY.urbanHalf) type = Math.hypot(cx, cz) > 260 && rnd() < 0.06 ? BLOCK.PARK : BLOCK.URBAN;
-    else type = rnd() < 0.06 ? BLOCK.PARK : BLOCK.SUBURB;
+    else {
+      const k = cityShape(cx, cz);
+      if (k > 1) type = BLOCK.EMPTY;                                                 // за городом — природа
+      else if (k < URBAN_K) type = Math.hypot(cx, cz) > 260 && rnd() < 0.06 ? BLOCK.PARK : BLOCK.URBAN;
+      else if (greenWedge(cx, cz)) type = BLOCK.EMPTY;
+      else type = rnd() < 0.06 ? BLOCK.PARK : BLOCK.SUBURB;
+    }
     t[j * g + i] = type;
   }
   // Сквер у центрального парка: во Вторжении здесь стоит камера подлёта корабля (−263; −935) и
@@ -110,12 +178,13 @@ export function blockAt(x, z) {
   return blockTypes[j * CITY.grid + i];
 }
 
-// Высотность: пять кластеров небоскрёбов (деловой центр, мидтаун, западный и южный кварталы,
+// Высотность: кластеры небоскрёбов — все районы с высотой h (деловой центр, мидтаун, западный и южный кварталы,
 // «новый сити»). 1 — высота делового центра; в «новом сити» башни выше, там больше 1
+const TALL = Object.values(DISTRICTS).filter((D) => D.h);
 export function skylineAt(x, z) {
-  const d = DISTRICTS;
-  const peak = (D) => Math.exp(-((Math.hypot(x - D.x, z - D.z) / D.r) ** 2)) * (D.h / d.downtown.h);
-  return Math.max(peak(d.downtown), peak(d.midtown), peak(d.westgate), peak(d.southside), peak(d.newcity));
+  let m = 0;
+  for (const D of TALL) m = Math.max(m, Math.exp(-((Math.hypot(x - D.x, z - D.z) / D.r) ** 2)) * (D.h / DISTRICTS.downtown.h));
+  return m;
 }
 
 // ---------------------------------------------------------------- мега-площади
@@ -184,7 +253,7 @@ export const MEGA_SITES = (() => {
   cands.sort((p, q) => p.r - q.r);
   let reg = 0;
   for (const c of cands) {
-    if (reg >= 15) break;
+    if (reg >= 6) break;   // (было 15: случайные фигуры на площадях делали город набором геометрии)
     if (!far(c, 850)) continue;
     sites.push({ i: c.i, j: c.j, x: c.x, z: c.z, half: B * 1.5, n: 1, reg: reg++ });
   }
@@ -192,14 +261,62 @@ export const MEGA_SITES = (() => {
   return sites;
 })();
 
+// ---------------------------------------------------------------- край города
+// Плоская городская земля лежит только под городом: под непустыми кварталами и полосой в один
+// квартал вокруг них (на восток — до первой колонны моря, там набережная). Дальше — настоящий рельеф.
+// CITY_SDF — расстояние со знаком (м) от центра квартала до края этой области: < 0 внутри
+export const CITY_SDF = (() => {
+  const g = CITY.grid, B = CITY.block, R = 10;
+  const core = (i, j) => i >= 0 && j >= 0 && i < g && j < g && blockTypes[j * g + i] !== BLOCK.EMPTY;
+  const inside = new Uint8Array(g * g);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    if (-HALF + i * B >= EAST + B) continue;    // дальше первой колонны моря — только море
+    let k = 0;
+    for (let a = -1; a <= 1 && !k; a++) for (let b = -1; b <= 1 && !k; b++) k = core(i + a, j + b) ? 1 : 0;
+    inside[j * g + i] = k;
+  }
+  const s = new Float32Array(g * g);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    const me = inside[j * g + i];
+    let best = R * B;
+    for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
+      const ii = i + a, jj = j + b;
+      const other = ii < 0 || jj < 0 || ii >= g || jj >= g ? 0 : inside[jj * g + ii];
+      if (other !== me) best = Math.min(best, Math.hypot(a, b) * B);
+    }
+    s[j * g + i] = me ? -(best - B / 2) : best - B / 2;
+  }
+  return s;
+})();
+export function citySDF(x, z) {
+  const g = CITY.grid, B = CITY.block, S = CITY_SDF;
+  const fx = (x + HALF) / B - 0.5, fz = (z + HALF) / B - 0.5;
+  const cx = clamp(fx, 0, g - 1.001), cz = clamp(fz, 0, g - 1.001);
+  const i = Math.floor(cx), j = Math.floor(cz), u = cx - i, v = cz - j;
+  const h = lerp(lerp(S[j * g + i], S[j * g + i + 1], u), lerp(S[(j + 1) * g + i], S[(j + 1) * g + i + 1], u), v);
+  // За краем сетки — ещё расстояние до неё
+  return h + Math.hypot(fx - cx, fz - cz) * B;
+}
+
 // Мега-площадь, в которую попадает точка (pad > 0 — отступ внутрь от краёв, например под тротуары)
 export function inMega(x, z, pad = 0) {
   for (const s of MEGA_SITES) if (Math.abs(x - s.x) < s.half - pad && Math.abs(z - s.z) < s.half - pad) return s;
   return null;
 }
 
-// Дороги вдоль оси Z (x = -HALF + k*block) пересекают реку. Мост — на каждой второй.
-export const isBridgeRoad = (k) => k % 2 === 0;
+// Дороги вдоль оси Z (x = -HALF + k*block) пересекают реку. Мост — на каждой второй,
+// только в городе: не в море и не там, где по обоим берегам природа
+export const isBridgeRoad = (k) => {
+  if (k % 2 !== 0) return false;
+  const x = -HALF + k * CITY.block;
+  if (x > EAST) return false;
+  return [[-50, -100], [50, -100], [-50, 100], [50, 100]].some(([dx, dz]) => blockAt(x + dx, RIVER_Z + dz) !== BLOCK.EMPTY);
+};
+// Есть ли дорога на ребре сетки с серединой (mx; mz): по краю хотя бы одного не пустого квартала
+export function roadAt(mx, mz, alongX) {
+  return alongX ? blockAt(mx, mz - 50) !== BLOCK.EMPTY || blockAt(mx, mz + 50) !== BLOCK.EMPTY
+    : blockAt(mx - 50, mz) !== BLOCK.EMPTY || blockAt(mx + 50, mz) !== BLOCK.EMPTY;
+}
 
 // ---------------------------------------------------------------- шум
 function hash2(ix, iz) {
@@ -228,29 +345,45 @@ function ridged(x, z, oct = 5) {
 
 // Береговая линия: у города море подходит прямо к набережной, дальше — неровный берег
 export const coastX = (z) => {
-  const wild = HALF + 750 + (fbm(z * 0.0004, 3.7, 3) - 0.5) * 900;
+  // Вдали на севере и юге берег уходит на восток — широкие полуострова с лесами и бухтами
+  const wild = EAST + 750 + (fbm(z * 0.0004, 3.7, 3) - 0.5) * 900
+    + smoothstep(20000, 34000, Math.abs(z)) * (9000 + (fbm(z * 0.00008, 9.1, 3) - 0.5) * 8000)
+    // За краем карты (только дальняя земля) берег уходит далеко на восток — море становится заливом
+    + smoothstep(51000, 90000, Math.abs(z)) * (fbm(z * 0.000012, 2.3, 3) * 120000 - 20000);
   return lerp(QUAY_X, wild, smoothstep(PLANE_HALF, PLANE_HALF + 2500, Math.abs(z)));
 };
 
 // Равнины (0..1): широкие луга и поля между горными массивами
 export function plainK(x, z) {
-  const far = smoothstep(PLANE_HALF + 300, PLANE_HALF + 2200, Math.max(Math.abs(x), Math.abs(z)));
+  const far = smoothstep(PLANE_HALF + 300, PLANE_HALF + 2200, cityD(x, z));
   return far * smoothstep(0.6, 0.44, fbm(x * 0.00011 + 3.3, z * 0.00011 - 5.1, 3));
 }
 
 // Лес на холмах вокруг города (маска 0..1): нужна и рельефу (цвет), и деревьям
 export function forestMask(x, z, h) {
   const d = Math.hypot(x, z);
-  const ring = smoothstep(PLANE_HALF + 200, PLANE_HALF + 900, Math.max(Math.abs(x), Math.abs(z))) * (1 - smoothstep(10000, 15000, d)) * (1 - 0.85 * plainK(x, z));
-  const n = smoothstep(0.47, 0.56, fbm(x * 0.0009 + 13.1, z * 0.0009 - 7.7, 4));
+  // Пояс лесов вокруг города; за 15 км — дикие земли, там лес снова гуще
+  const belt = Math.max(1 - smoothstep(10000, 15000, d), 0.9 * smoothstep(15000, 22000, d));
+  const ring = smoothstep(PLANE_HALF + 200, PLANE_HALF + 900, cityD(x, z)) * belt * (1 - 0.85 * plainK(x, z));
+  let n = smoothstep(0.47 - 0.06 * smoothstep(18000, 26000, d), 0.56, fbm(x * 0.0009 + 13.1, z * 0.0009 - 7.7, 4));
+  // За краем карты сетка редкая (км): мелкий узор рябил бы — там леса крупными массивами
+  const far = smoothstep(50000, 60000, Math.max(Math.abs(x), Math.abs(z)));
+  if (far > 0) n = lerp(n, smoothstep(0.4, 0.55, fbm(x * 0.00005 - 3.9, z * 0.00005 + 8.4, 4)), far);
   // Хвойный пояс поднимается по склонам до ~1,7 км, выше — альпийские луга
   return ring * n * (1 - smoothstep(1300, 1800, h)) * smoothstep(2, 10, h);
 }
 
 const LAKES = [
-  { x: -6500, z: 2500, r: 950 },
-  { x: 2500, z: -6800, r: 700 },
-  { x: -4200, z: -9200, r: 600 },
+  { x: -10900, z: 2600, r: 950 },
+  { x: 2500, z: -10300, r: 700 },
+  { x: -4200, z: -10500, r: 600 },
+  // Дикие земли за 20 км: озёра в широких долинах (горы вокруг них расступаются)
+  { x: -24000, z: 7000, r: 1700, wild: true },
+  { x: -30000, z: -17000, r: 1300, wild: true },
+  { x: -9000, z: 28000, r: 2000, wild: true },
+  { x: -35000, z: 25000, r: 1400, wild: true },
+  { x: 6000, z: -38000, r: 1500, wild: true },
+  { x: -19000, z: -35000, r: 1100, wild: true },
 ];
 const ISLANDS = [
   { x: 6400, z: 1600, r: 520, h: 45 },
@@ -336,7 +469,8 @@ export function islandSample(x, z, noPool = false) {
   let h;
   if (sd < 0) {
     // Пологий шельф: бирюзовое мелководье на сотни метров, дальше — глубина
-    h = wl - 0.4 + sd * 0.032 - Math.max(0, -sd - 650) * 0.12;
+    // У кромки шельф плавно поднимается к песку (без уступа: сетка рельефа 17 м рисовала бы его пилой)
+    h = wl - 0.4 + sd * 0.032 + 0.65 * smoothstep(-40, 0, sd) - Math.max(0, -sd - 650) * 0.12;
     h = Math.max(h, -70);
   } else if (sd < SAND_W) {
     h = wl + 0.25 + Math.pow(sd / SAND_W, 1.25) * 3.4;
@@ -384,27 +518,59 @@ export function islandHeight(x, z) {
 
 // ---------------------------------------------------------------- горы
 // Хребты растут с расстоянием от города: у окраин ~1,5 км, дальше 4–6 км
-function ridgesAt(x, z) {
+function ridgesAt(x, z, pk) {
   const mask = smoothstep(4000, 9800, Math.hypot(x * 0.9, z));
   const amp = 4600 + 2000 * smoothstep(9000, 17000, Math.hypot(x, z));
-  return Math.pow(ridged(x * 0.00018 + 7.1, z * 0.00018 - 3.3, 6), 1.3) * amp * mask * (1 - 0.94 * plainK(x, z));
+  return Math.pow(ridged(x * 0.00018 + 7.1, z * 0.00018 - 3.3, 6), 1.3) * amp * mask * (1 - 0.94 * pk);
 }
 // Прежние, более низкие хребты (до ~3 км) — на западе за городом, где река уходит в горы
 const OLD_WEST = { x: -14500, z: -4000, r0: 6500, r1: 9500 };
-function oldRidgesAt(x, z) {
+function oldRidgesAt(x, z, pk) {
   const mask = smoothstep(3200, 9000, Math.hypot(x * 0.9, z));
-  return Math.pow(ridged(x * 0.00018 + 7.1, z * 0.00018 - 3.3, 5), 1.25) * 3300 * mask * (1 - 0.94 * plainK(x, z));
+  return Math.pow(ridged(x * 0.00018 + 7.1, z * 0.00018 - 3.3, 5), 1.25) * 3300 * mask * (1 - 0.94 * pk);
 }
 // Великан на северо-западе — высочайшая вершина (~8,8 км): тот же массив, что был здесь,
 // только шире в GIANT.s раз и выше в GIANT.hs раз
 export const GIANT = { x: -14500, z: -16500, s: 1.6, hs: 1.51, r0: 5500, r1: 9000 };
-function mountainsAt(x, z) {
-  let h = ridgesAt(x, z);
-  const dw = Math.hypot(x - OLD_WEST.x, z - OLD_WEST.z);
-  if (dw < OLD_WEST.r1) h = lerp(oldRidgesAt(x, z), h, smoothstep(OLD_WEST.r0, OLD_WEST.r1, dw));
+// Дикие земли (0..1): за ~20 км прежнее сплошное море хребтов сменяется лесистыми холмами,
+// долинами и озёрами, а горы стоят отдельными цепями. У Великана всё как было (его снимают в сюжете)
+export function wildK(x, z) {
+  const k = smoothstep(19000, 27000, Math.hypot(x, z));
+  return k > 0 ? k * smoothstep(GIANT.r1, GIANT.r1 + 6000, Math.hypot(x - GIANT.x, z - GIANT.z)) : 0;
+}
+// Горы диких земель: цепи вдоль крупного узора и стена хребтов у края карты (за ней ничего нет)
+function wildMountainsAt(x, z, pk) {
+  const chain = smoothstep(0.5, 0.64, fbm(x * 0.00004 + 1.7, z * 0.00004 - 8.2, 3));
+  // Стена хребтов у края карты; за краем (дальняя земля, только для вида) она расходится в обычные цепи
+  const mx = Math.max(Math.abs(x), Math.abs(z));
+  const wall = smoothstep(37000, 47000, mx) * (1 - smoothstep(60000, 85000, mx));
+  const k = Math.max(chain, wall);
+  if (k <= 0) return 0;
+  let calm = 1;
+  for (const L of LAKES) if (L.wild) calm = Math.min(calm, smoothstep(L.r * 1.3, L.r * 3.2, Math.hypot(x - L.x, z - L.z)));
+  const r = Math.pow(ridged(x * 0.00013 - 2.9, z * 0.00013 + 6.4, 6), 1.35);
+  return r * (5200 + 1800 * wall) * k * calm * (1 - 0.9 * pk * (1 - wall));
+}
+function mountainsAt(x, z, pk, wk) {
+  let h = 0;
+  // Прежние хребты нужны, пока дикие земли не взяли своё целиком
+  if (wk < 1) {
+    h = ridgesAt(x, z, pk);
+    const dw = Math.hypot(x - OLD_WEST.x, z - OLD_WEST.z);
+    if (dw < OLD_WEST.r1) h = lerp(oldRidgesAt(x, z, pk), h, smoothstep(OLD_WEST.r0, OLD_WEST.r1, dw));
+  }
+  if (wk > 0) h = lerp(h, wildMountainsAt(x, z, pk), wk);
+  // Дальние хребты за краем карты (только для вида): цепи по 20–80 км со снежными вершинами,
+  // между ними — лесистые долины
+  const mx = Math.max(Math.abs(x), Math.abs(z));
+  if (mx > 55000) {
+    const chain = smoothstep(0.46, 0.6, fbm(x * 0.000011 + 4.1, z * 0.000011 - 2.7, 3)) * smoothstep(55000, 80000, mx);
+    if (chain > 0) h = Math.max(h, Math.pow(ridged(x * 0.000032 + 1.3, z * 0.000032 - 5.2, 5), 1.3) * 4600 * chain);
+  }
   const G = GIANT, dg = Math.hypot(x - G.x, z - G.z);
   if (dg < G.r1) {
-    const big = ridgesAt(G.x + (x - G.x) / G.s, G.z + (z - G.z) / G.s) * G.hs;
+    const gx = G.x + (x - G.x) / G.s, gz = G.z + (z - G.z) / G.s;
+    const big = ridgesAt(gx, gz, plainK(gx, gz)) * G.hs;
     h = Math.max(h, big * (1 - smoothstep(G.r0, G.r1, dg)));
   }
   return h;
@@ -418,15 +584,18 @@ export const terrainHeightRaw = (x, z) => terrainCore(x, z, true);
 export const terrainBaseRaw = (x, z) => terrainCore(x, z, false);
 const BASE_KEEP = 120;
 function terrainCore(x, z, withMountains) {
-  const dCity = Math.max(Math.abs(x), Math.abs(z));
+  const dCity = cityD(x, z);
   // Под городской плоскостью рельеф прячем глубже русла (иначе он закрыл бы реку и море)
   if (dCity < PLANE_HALF - 150) return x > QUAY_X ? SEA_BED : WORLD.riverBed - 3;
 
   // На равнинах горы и холмы сглаживаются в пологие луга
-  const pk = plainK(x, z);
-  const hills = fbm(x * 0.0007, z * 0.0007, 4) * 70 * (1 - 0.55 * pk);
+  const pk = plainK(x, z), wk = wildK(x, z);
+  let hills = fbm(x * 0.0007, z * 0.0007, 4) * 70 * (1 - 0.55 * pk);
+  // В диких землях — широкие лесистые холмы до ~300 м
+  if (wk > 0) hills += wk * fbm(x * 0.00022 - 4.4, z * 0.00022 + 1.9, 4) * 330 * (1 - 0.6 * pk);
   let h = hills * smoothstep(PLANE_HALF, PLANE_HALF + 1500, dCity);
-  const m = mountainsAt(x, z);
+  // Горы отступают от края города: сперва ~4 км предгорий
+  const m = mountainsAt(x, z, pk, wk) * smoothstep(PLANE_HALF + 300, PLANE_HALF + 4500, dCity);
   // Неломаемая часть: на равнинах — весь рельеф (там «горный» шум даёт только холмы),
   // у гор — нижние BASE_KEEP м: подножие и холмы вокруг остаются целыми
   h += withMountains ? m : Math.max(Math.min(m, BASE_KEEP), m * smoothstep(0.12, 0.4, pk));
@@ -441,6 +610,8 @@ function terrainCore(x, z, withMountains) {
 
   // Озёра в долинах
   for (const L of LAKES) {
+    // Дальше 1,45 r озеро рельеф не меняет (шум сдвигает край не больше чем на 12,5%)
+    if (Math.abs(x - L.x) > L.r * 1.45 || Math.abs(z - L.z) > L.r * 1.45) continue;
     const d = Math.hypot(x - L.x, z - L.z) * (1 + 0.25 * (fbm(x * 0.002, z * 0.002, 2) - 0.5));
     h = lerp(-10, h, smoothstep(L.r * 0.65, L.r * 1.25, d));
   }
@@ -464,25 +635,93 @@ function terrainCore(x, z, withMountains) {
 
   // Острова в море
   for (const I of ISLANDS) {
+    if (Math.abs(x - I.x) > I.r * 1.2 || Math.abs(z - I.z) > I.r * 1.2) continue;
     const d = Math.hypot(x - I.x, z - I.z) * (1 + 0.3 * (fbm(x * 0.003 + 5, z * 0.003, 2) - 0.5));
     const k = 1 - smoothstep(0, I.r, d);
     if (k > 0) h = Math.max(h, -20 + (I.h + 20) * k * k * (0.8 + 0.4 * fbm(x * 0.004, z * 0.004, 3)));
   }
+  // Карст: крутые известняковые башни на равнине у реки и прямо из моря
+  const kh = karstAt(x, z) * (1 - smoothstep(200, 700, h));   // только на низинах и в море, не на горах
+  if (kh > 0) {
+    const top = withMountains ? kh : Math.min(kh, BASE_KEEP);
+    h = Math.max(h + (h > -2 ? top : 0), -20 + top);
+  }
   return h;
 }
 
+// ---------------------------------------------------------------- карст (в духе Гуйлиня и бухты Халонг)
+// Отдельные башни 240–660 м с почти отвесными боками и скруглённой макушкой — по одной на ячейку
+// 520 м (не в каждой). На суше — западнее города у реки и озера, в море — на северо-востоке
+const KARST = [{ x: -14000, z: 3200, r: 5400 }, { x: 13500, z: -15500, r: 6500 }];
+function karstAt(x, z) {
+  let best = 0;
+  for (const K of KARST) {
+    const dk = Math.hypot(x - K.x, z - K.z);
+    if (dk > K.r) continue;
+    let fade = 1 - smoothstep(K.r * 0.55, K.r, dk);
+    // В городках и на краю большого города башен нет
+    for (const t of TOWNS) fade *= smoothstep(t.grid * CITY.block * 0.5 + 100, t.grid * CITY.block * 0.5 + 900, Math.max(Math.abs(x - t.x), Math.abs(z - t.z)));
+    fade *= smoothstep(PLANE_HALF + 400, PLANE_HALF + 1600, cityD(x, z));
+    // В долине реки башен нет — иначе они перегораживают русло (та же извилина, что в terrainCore)
+    const rw = RIVER_HALF_W + 40 + Math.min(1, Math.max(0, -x / 8000)) * 120;
+    const rdz = Math.abs(z - RIVER_Z - Math.sin(x * 0.0006) * 300 * smoothstep(-HALF, -HALF - 3000, x));
+    fade *= smoothstep(rw * 2, rw * 4 + 300, rdz);
+    if (fade <= 0) continue;
+    const C = 520, ci = Math.floor(x / C), cj = Math.floor(z / C);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      const i = ci + a, j = cj + b;
+      if (hash2(i * 7 + 3, j * 13 + 1) > 0.7) continue;
+      const px = (i + 0.2 + 0.6 * hash2(i, j + 99)) * C, pz = (j + 0.2 + 0.6 * hash2(i + 51, j)) * C;
+      const r = 170 + 150 * hash2(i + 7, j + 3), H = (240 + 420 * hash2(i + 2, j + 11)) * fade;
+      const d = Math.hypot(x - px, z - pz) / r;
+      // Почти отвесные стены (сетка рельефа 87 м — стена в одну-две ячейки) и куполок наверху
+      if (d < 1) best = Math.max(best, H * (1 - smoothstep(0.5, 1, d)) * (0.82 + 0.18 * (1 - d * d)));
+    }
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------- сетка высот для физики
-export const TERRAIN_RES = 512;   // ячейка ~86 м
-export const TERRAIN_TILE = 32;   // плитка сетки рельефа (16×16 плиток по ~2,75 км)
-export const terrainHeights = (() => {
-  const N = TERRAIN_RES, size = WORLD.terrainSize;
-  const a = new Float32Array((N + 1) * (N + 1));
-  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
-    const x = -size / 2 + (i / N) * size, z = -size / 2 + (j / N) * size;
-    a[j * (N + 1) + i] = terrainHeightRaw(x, z);
+export const TERRAIN_RES = 1152;  // ячейка ~87 м
+export const TERRAIN_TILE = 128;  // плитка сетки рельефа (9×9 плиток по ~11 км; вдали рисуются реже — см. environment.js)
+// 1,3 млн точек в одном потоке — ~3,5 с загрузки, поэтому полосы строк считают потоки
+// (terrainworker.js); если потоки недоступны — по-старому здесь. В самом потоке сетка не нужна
+async function buildHeights() {
+  const N = TERRAIN_RES, size = WORLD.terrainSize, W = N + 1;
+  const a = new Float32Array(W * W);
+  const n = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+  try {
+    await Promise.all(Array.from({ length: n }, (_, k) => new Promise((res, rej) => {
+      const j0 = Math.floor(W * k / n), j1 = Math.floor(W * (k + 1) / n);
+      const w = new Worker(new URL('./terrainworker.js', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => { a.set(e.data, j0 * W); w.terminate(); res(); };
+      w.onerror = (e) => { w.terminate(); rej(e); };
+      w.postMessage({ j0, j1, N, size });
+    })));
+  } catch {
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) a[j * W + i] = terrainHeightRaw(-size / 2 + (i / N) * size, -size / 2 + (j / N) * size);
   }
   return a;
-})();
+}
+export const terrainHeights = typeof window === 'undefined' ? null : await buildHeights();
+
+// Высоты в произвольных точках (xz подряд) — потоками; для дальней земли за краем карты
+export async function farHeights(pts) {
+  const n = pts.length / 2, out = new Float32Array(n);
+  const nw = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+  try {
+    await Promise.all(Array.from({ length: nw }, (_, k) => new Promise((res, rej) => {
+      const i0 = Math.floor(n * k / nw), i1 = Math.floor(n * (k + 1) / nw);
+      const w = new Worker(new URL('./terrainworker.js', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => { out.set(e.data, i0); w.terminate(); res(); };
+      w.onerror = (e) => { w.terminate(); rej(e); };
+      w.postMessage({ pts: pts.slice(i0 * 2, i1 * 2) });
+    })));
+  } catch {
+    for (let i = 0; i < n; i++) out[i] = terrainHeightRaw(pts[i * 2], pts[i * 2 + 1]);
+  }
+  return out;
+}
 
 export function sampleTerrain(x, z) {
   const N = TERRAIN_RES, size = WORLD.terrainSize;
@@ -525,8 +764,8 @@ export const bigParkPathDist = (x, z) => Math.min(...bigParkPaths.map((f) => f(x
 
 // Высота земли в точке (без зданий): река, пруд, море у набережной, город, рельеф
 export function groundHeight(x, z) {
-  if (Math.abs(x) < PLANE_HALF && Math.abs(z) < PLANE_HALF) {
-    if (inBeach(x, z)) return beachHeight(x);
+  if (cityD(x, z) < PLANE_HALF) {
+    if (inBeach(x, z)) return beachHeight(x, z);
     if (x > QUAY_X) return SEA_BED;
     return inRiver(x, z) || inPond(x, z) ? WORLD.riverBed : 0;
   }

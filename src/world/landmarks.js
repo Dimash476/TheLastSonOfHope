@@ -425,8 +425,23 @@ export function createShapeMaterial(uNight) {
           vec2 cell = vec2(u / 2.2, vSPos.y / 3.6);
           vec2 f = fract(cell), id = floor(cell);
           float rnd = sh21(id + floor(vSPos.xz * 0.02));
+          // Вдали клетки и тонкие стойки мельче пикселя — заменяем средним, иначе муар и мерцание
+          vec2 cfw = fwidth(cell);
+          float cw = max(cfw.x, cfw.y);
+          float far = smoothstep(0.45, 1.0, cw);
+          // Вдали — группа окон размером около пикселя (1, 2×2, 4×4…), разброс меньше у больших групп
+          float lv = clamp(log2(max(cw, 1e-4)) + 1.0, 0.0, 8.0), l0 = floor(lv), lt = lv - l0;
+          float n0 = l0 < 0.5 ? rnd - 0.5 : sh21(floor(cell / exp2(l0)) + l0 * 17.3) - 0.5;
+          float n1 = sh21(floor(cell / exp2(l0 + 1.0)) + (l0 + 1.0) * 17.3) - 0.5;
+          float nb = mix(n0 * exp2(-l0), n1 * exp2(-l0 - 1.0), lt) * 3.46;
           // Стойки и межэтажные пояса — тонкий светлый металл
-          float mull = 1.0 - step(0.045, f.x) * step(f.x, 0.955) * step(0.06, f.y) * step(f.y, 0.92);
+          // Сетка с фильтром по пикселю: доля стойки в пикселе, вдали сама сходится к среднему тону
+          vec2 lw = vec2(0.09, 0.14);
+          vec2 gp = cell + vec2(0.045, 0.08);
+          vec2 gw = max(cfw, vec2(1e-4));
+          vec2 ga = gp + 0.5 * gw, gb = gp - 0.5 * gw;
+          vec2 gi = (floor(ga) * lw + min(fract(ga), lw) - floor(gb) * lw - min(fract(gb), lw)) / gw;
+          float mull = 1.0 - (1.0 - gi.x) * (1.0 - gi.y);
           // Геокупол: панели-треугольники, светлый каркас по краям фасетов
           float geo = step(3.5, pt);
           mull = mix(mull, 0.0, geo);
@@ -438,7 +453,9 @@ export function createShapeMaterial(uNight) {
           col = mix(col, vec3(0.9, 0.86, 0.78), bandK);
           diffuseColor.rgb = col;
           // Свет в окнах: днём редко, ночью много
-          litK = glassK * step(mix(0.92, 0.64, uNight), rnd) * (1.0 - geo * 0.5);
+          float litT = mix(0.92, 0.64, uNight);
+          float p = 1.0 - litT;
+          litK = glassK * mix(step(litT, rnd), clamp(p + nb * sqrt(p * (1.0 - p)), 0.0, 1.0) * 0.7, far) * (1.0 - geo * 0.5);
         }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.06, glassK);`)
@@ -642,6 +659,39 @@ export function addMegaLandmark(city, site, index, rnd) {
 // шатёр, большая пирамида, пары золотых и изумрудных башен. Занимают весь участок
 // и заметно возвышаются над малоэтажной застройкой вокруг.
 // small — для пригорода: павильоны поменьше.
+// Геометрическая башня делового района на весь квартал: круглая с венцом, витая, «пуля» или пара
+// круглых башен. H — высота по району (силуэт как у соседних небоскрёбов, но другой формы)
+export function addSkyTower(city, bx, bz, rnd, H) {
+  const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2;
+  const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const shaped = (x, z, color) => { const b = city.newBuilding({ kind: 'building', x, z, color, glass: true }); b.shaped = true; return b; };
+  const seg = (b, shape, x, z, w, d, y0, h, rot = 0) => city.addSeg(b, { x, z, w, d, y0, h, type: 'shape', shape, rot });
+  const stack = (b, shape, x, z, w, y0, H, rot0 = 0, drot = 0) => {
+    const n = Math.max(3, Math.round(H / CITY.segment)), sh = H / n;
+    for (let k = 0; k < n; k++) seg(b, shape, x, z, w, w, y0 + k * sh, sh, rot0 + k * drot);
+    return y0 + H;
+  };
+  // Стилобат — низкий стеклянный подиум на весь квартал
+  city.addBuilding({ x: cx, z: cz, w: lot - 4, d: lot - 4, h: 10 + rnd() * 6, color: pick([0x8fa3b0, 0x6f8796, 0xb7c2c8]), glass: true, roof: null }, () => 0.5);
+  const kind = pick(['round', 'round', 'twist', 'bullet', 'pair']);
+  if (kind === 'round') {
+    const D = 36 + rnd() * 12, b = shaped(cx, cz, pick(GLASS_TINTS));
+    const top = stack(b, 'round', cx, cz, D, 3, H);
+    seg(b, 'crown', cx, cz, D, D, top, 12 + rnd() * 8);
+  } else if (kind === 'twist') {
+    stack(shaped(cx, cz, pick([...GLASS_TINTS, EMERALD])), 'twist', cx, cz, 34 + rnd() * 6, 3, H, rnd() * Math.PI, TWIST);
+  } else if (kind === 'bullet') {
+    seg(shaped(cx, cz, pick(GLASS_TINTS)), 'bullet', cx, cz, 52, 52, 3, H * 1.1);
+  } else {
+    for (const [o, k] of [[-1, 1], [1, 0.78]]) {
+      const x = cx + o * 17, z = cz - o * 10, b = shaped(x, z, pick(GLASS_TINTS));
+      const top = stack(b, 'round', x, z, 28, 3, H * k);
+      seg(b, 'crown', x, z, 28, 28, top, 12);
+    }
+  }
+}
+
 export function addGeometricBlock(city, bx, bz, rnd, small = false) {
   const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2;   // ≈ 76 м
   const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;

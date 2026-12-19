@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD } from '../config.js';
-import { HALF, QUAY_X, groundHeight } from './layout.js';
+import { HALF, EAST, QUAY_X, groundHeight } from './layout.js';
 
 // Жизнь в небе и на воде: стаи голубей над улицами (разлетаются от героя и взрывов),
 // чайки над портом, новостной вертолёт (кружит вокруг героя, его можно сбить),
@@ -17,7 +17,7 @@ const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 const UP = new THREE.Vector3(0, 1, 0);
 
 const PIGEON_FLOCKS = 7, PIGEONS = 16, GULL_FLOCKS = 2, GULLS = 18;
-const PORT = { x: HALF - 60, z: -900 };
+const PORT = { x: EAST - 60, z: -900 };
 
 export class AirLife {
   constructor(scene, world) {

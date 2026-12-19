@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD } from '../config.js';
 import { ISLE, ISLE_FALL, ISLE_LIGHTHOUSE, isleShoreAt, isleToWorld, islandSample, islandHeight } from './layout.js';
 import { makeBeachGeometries } from './beach.js';
+import { IsleSites } from './islesites.js';
 
 // Новые места Райского острова: водопад с озерцом в джунглях, тлеющий кратер вулкана,
 // бунгало на сваях над лагуной, маяк на лавовом мысу, рыбацкая деревня, коралловый риф
@@ -19,7 +20,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const AX = new THREE.Vector3(1, 0, 0);
 
 // Части с атрибутами материала пляжа (как в island.js): цвет, tint, sway
-function part(geo, color, tint = 0, swayFn = null) {
+export function part(geo, color, tint = 0, swayFn = null) {
   if (geo.index) geo = geo.toNonIndexed();
   if (geo.attributes.uv) geo.deleteAttribute('uv');
   if (!geo.attributes.normal) geo.computeVertexNormals();
@@ -31,10 +32,10 @@ function part(geo, color, tint = 0, swayFn = null) {
   geo.setAttribute('sway', new THREE.BufferAttribute(sw, 1));
   return geo;
 }
-const B = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-const C = (r0, r1, h, x, y, z, s = 8) => new THREE.CylinderGeometry(r1, r0, h, s).translate(x, y, z);
-const M = (l) => mergeGeometries(l);
-const ico = (r, d = 0) => new THREE.IcosahedronGeometry(r, d);
+export const B = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+export const C = (r0, r1, h, x, y, z, s = 8) => new THREE.CylinderGeometry(r1, r0, h, s).translate(x, y, z);
+export const M = (l) => mergeGeometries(l);
+export const ico = (r, d = 0) => new THREE.IcosahedronGeometry(r, d);
 
 // Система координат у берега по локальной точке острова (u, v) и нормали к морю (nu, nv)
 function frameOf(L) {
@@ -126,6 +127,7 @@ export class IslePlaces {
     this.buildReef();
     this.buildWreck();
     this.buildCritters();
+    this.sites = new IsleSites(this);
     this.buildFlames();
   }
 
@@ -665,6 +667,7 @@ export class IslePlaces {
     // Живность — только вблизи (до ~1,5 км от пляжа тусовки и деревни)
     const dv = Math.hypot(camPos.x - this.village.x, camPos.z - this.village.z);
     if (d < 1500) this.updateNearParty(t);
+    this.sites.update(t, camPos, glowK);
     if (dv < 1200) this.updateFlamingos(t);
   }
 

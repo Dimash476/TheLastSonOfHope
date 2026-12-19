@@ -1,5 +1,5 @@
 import { SPACE } from './config.js';
-import { QUAY_X, HALF } from './world/layout.js';
+import { QUAY_X, cityShape } from './world/layout.js';
 
 // Радио в Симуляторе (клавиша I): три земные станции и «Голос Тарвэна» на Ксарроне.
 // Музыка своя, синтезируется по шагам (шестнадцатые) с забеганием вперёд, как музыка игры.
@@ -152,7 +152,7 @@ function where(p) {
   const r = Math.max(Math.abs(p.x), Math.abs(p.z));
   if (p.x > QUAY_X - 40) return 'У моря';
   if (r < 900) return 'В самом центре';
-  if (r < HALF) return 'В городе';
+  if (cityShape(p.x, p.z) < 1) return 'В городе';
   return 'За городом';
 }
 

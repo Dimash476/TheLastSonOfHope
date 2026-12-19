@@ -3,14 +3,97 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { CITY, WORLD, SPACE } from '../config.js';
 import { mulberry32, smoothstep, lerp } from '../utils.js';
 import { SUN } from './bodies.js';
-import { RIVER_GLSL } from './layout.js';
-import { HALF, PLANE_HALF, RIVER_Z, RIVER_HALF_W, TOWNS, blockTypes, TERRAIN_RES, TERRAIN_TILE, terrainHeights, coastX, forestMask, QUAY_X, SEA_BED, BIG_PARK, POND, STADIUM, BEACH, plainK, MEGA_SITES, ISLE, isleToWorld, islandSample, DISTRICTS } from './layout.js';
+import { RIVER_GLSL, farHeights } from './layout.js';
+import { HALF, EAST, CITY_SDF, citySDF, PLANE_HALF, RIVER_Z, RIVER_HALF_W, TOWNS, blockTypes, TERRAIN_RES, TERRAIN_TILE, terrainHeights, coastX, forestMask, QUAY_X, SEA_BED, BIG_PARK, POND, STADIUM, BEACH, plainK, MEGA_SITES, ISLE, isleToWorld, islandSample, DISTRICTS } from './layout.js';
 
 const _toSun = new THREE.Vector3(), _qSun = new THREE.Quaternion(), _qI = new THREE.Quaternion(), _white = new THREE.Color();
 
 // Небо, солнце, туман, земля с дорогами, рельеф, вода, облака.
 // Ямы в плоской земле и рельефе: x, z, радиус (0 — нет). Под вырезом своя чаша ямы (boss/combo.js)
 export const GROUND_HOLES = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] };
+
+// ---------- Дальние тени ----------
+// Ближняя карта теней — 320 м вокруг героя, каждый кадр. Дальняя — ±2,6 км, только дома города
+// (слой FAR_SHADOW_LAYER), и рисуется редко: город неподвижен. Источник дальней карты света не даёт
+// (яркость 0) — это второй направленный свет с тенью, поэтому в шейдере он под номером 1, солнце — 0.
+// Тень солнца берётся из ближней карты, к её краю плавно переходит в дальнюю
+export const FAR_SHADOW_LAYER = 4;
+// Слой дальнего прохода: рельеф, дальняя земля и вода рисуются им до основной сцены (см. main.js)
+export const FAR_VIEW_LAYER = 5;
+// Рельеф вдали проще: до первой границы — каждая вершина, дальше через 2, 4, 8 (м до плитки)
+const TERRAIN_LOD = [9000, 22000, 45000];
+const TERRAIN_SKIRT = 600;  // глубина юбки под кромкой плитки, м
+const FAR_SIZE = 2600;            // половина стороны дальней карты, м
+const FAR_TURN = Math.cos(THREE.MathUtils.degToRad(0.6));   // солнце сдвинулось на столько — перерисовать
+const FAR_MOVE = 700;             // герой отошёл от центра карты — перерисовать
+const FAR_DEPTH = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide });
+const _farClear = new THREE.Color();
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace(
+  'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;',
+  `#if NUM_DIR_LIGHT_SHADOWS > 1 && UNROLLED_LOOP_INDEX == 0
+		if ( directLight.visible && receiveShadow ) {
+			float sNear = getShadow( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] );
+			vec3 cNear = vDirectionalShadowCoord[ 0 ].xyz / vDirectionalShadowCoord[ 0 ].w;
+			float farK = smoothstep( 0.78, 0.97, max( abs( cNear.x - 0.5 ), abs( cNear.y - 0.5 ) ) * 2.0 );
+			if ( cNear.z > 1.0 ) farK = 1.0;
+			float sFar = 1.0;
+			if ( farK > 0.0 ) sFar = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );
+			directLight.color *= mix( sNear, sFar, farK );
+		}
+		#elif NUM_DIR_LIGHT_SHADOWS > 1 && UNROLLED_LOOP_INDEX == 1
+		directLight.color *= 0.0;
+		#else
+		directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
+		#endif`);
+
+// ---------- Баланс света ----------
+// Карта окружения — само небо (Sky), и рассеянный свет от неё давал ~80% яркости домов и земли:
+// тень почти не отличалась от солнца. Рассеянный свет неба ослаблен (отражения в стёклах и воде — нет),
+// солнце днём сильнее, экспозиция днём чуть выше
+const SKY_FILL = 0.5;
+const SUN_K = 2.3;
+const DAY_EXPOSURE = 1.08;
+THREE.ShaderChunk.lights_fragment_maps = THREE.ShaderChunk.lights_fragment_maps.replace(
+  'iblIrradiance += getIBLIrradiance( geometryNormal );',
+  `iblIrradiance += getIBLIrradiance( geometryNormal ) * ${SKY_FILL.toFixed(3)};`);
+
+export const FAR_LAND = 600000;   // докуда видна дальняя земля за краем карты, м (полуширина): дальше горизонта с 20 км
+
+// Цвет рельефа и маски полей/лугов в точке — общий для сетки карты и дальней земли за её краем
+const cGrass = new THREE.Color(0x3d5a2a), cDry = new THREE.Color(0x6b6a3e), cRock = new THREE.Color(0x6a625a);
+const cSnow = new THREE.Color(0xf2f4f8), cSand = new THREE.Color(0xcdb98e), cSea = new THREE.Color(0x4a5a52);
+const cForest = new THREE.Color(0x1b2c14), cAlpine = new THREE.Color(0x56603a), cDark = new THREE.Color(0x4a443f);
+const _paintC = new THREE.Color();
+// Кривизна Земли (вершинный шейдер) — только за краем карты и дальше 30 км от камеры:
+// горизонт уходит вниз, как в жизни. Общая для рельефа, дальней земли и моря
+const CURVE_VERT = `#include <begin_vertex>
+          {
+            vec3 wq = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            float edgeK = smoothstep(49500.0, 52000.0, max(abs(wq.x), abs(wq.z)));
+            float dc = max(0.0, length(wq.xz - cameraPosition.xz) - 30000.0);
+            transformed.y -= edgeK * dc * dc / 12742000.0;
+          }`;
+function terrainPaint(x, z, h, slope, colors, farmA, meadowA, k) {
+  const c = _paintC, ss = THREE.MathUtils.smoothstep;
+  c.copy(cGrass).lerp(cDry, ss(h, 150, 600));
+  // Альпийские луга над лесом, выше — камень, на высоте — снег (на крутых стенах снег не держится)
+  c.lerp(cAlpine, ss(h, 1100, 1500) * (1 - ss(h, 2200, 2800)));
+  c.lerp(cRock, Math.max(ss(h, 2200, 2900), ss(slope, 0.55, 0.95)));
+  c.lerp(cDark, ss(slope, 1.0, 1.6) * 0.6);
+  // Высоко (Эверест и свита) снег и лёд лежат почти везде, кроме отвесных стен
+  c.lerp(cSnow, Math.max(ss(h, 3200, 3900) * (1 - ss(slope, 1.0 + h * 0.00012, 1.6 + h * 0.00016)), ss(h, 4800, 6200) * (1 - ss(slope, 2.4, 3.4))));
+  const fm = forestMask(x, z, h);
+  c.lerp(cForest, Math.min(1, fm * 1.4));
+  // Берег не ближе набережной (~4,4 км к востоку) — западнее coastX не считаем
+  const beach = x > 3900 && x > coastX(z) - 500 ? 1 - ss(h, 2, 12) : 0;
+  c.lerp(cSand, beach);
+  c.lerp(cSea, ss(-h, 3, 20));
+  colors[k * 3] = c.r; colors[k * 3 + 1] = c.g; colors[k * 3 + 2] = c.b;
+  // Равнины: поля (подальше от города, ровные места) и луга с цветами
+  const pk = plainK(x, z), flat = 1 - ss(slope, 0.06, 0.18), low = 1 - ss(h, 120, 260), dry = h > 0.5 ? 1 : 0;
+  farmA[k] = pk * flat * low * dry * ss(Math.hypot(x, z), 4200, 5600) * (1 - fm);
+  meadowA[k] = Math.max(0, pk * low * dry - farmA[k]);
+}
 
 export class Environment {
   constructor(scene, renderer) {
@@ -34,10 +117,15 @@ export class Environment {
     // Чёрная дыра проглядывает сквозь дневное небо, как Луна днём
     u.uHoleDir = { value: new THREE.Vector3(0, 1, 0) };
     u.uHoleK = { value: 0 };
+    // Дымка у горизонта: с высоты горизонт опускается (uHorizon — синус угла вниз), над ним
+    // светлая полоса воздуха, под ним, где земля кончилась, — та же дымка (uHaze — сила)
+    u.uHaze = { value: 0 };
+    u.uHorizon = { value: 0 };
+    u.uHazeColor = { value: new THREE.Color() };
     sky.material.transparent = true;
     sky.material.depthWrite = false;
     sky.material.fragmentShader = sky.material.fragmentShader
-      .replace('void main() {', 'uniform float uOpacity; uniform float uSkyGain; uniform float uTwilight; uniform float uTropic; uniform vec3 uHoleDir; uniform float uHoleK;\nvoid main() {')
+      .replace('void main() {', 'uniform float uOpacity; uniform float uSkyGain; uniform float uTwilight; uniform float uTropic; uniform vec3 uHoleDir; uniform float uHoleK; uniform float uHaze; uniform float uHorizon; uniform vec3 uHazeColor;\nvoid main() {')
       .replace(/gl_FragColor = vec4\(\s*retColor,\s*1\.0\s*\);/, `
         // Фиолетовый час: у горизонта со стороны заката — розово-оранжевая полоса, переходящая
         // в лиловую; выше — глубокий фиолетовый. Модель неба сама этого почти не даёт.
@@ -64,7 +152,9 @@ export class Environment {
         // под ним добавляется сверху — тень не темнит небо, светится только диск
         float holeK = uHoleK * smoothstep( 0.984, 0.995, dot( twDir, uHoleDir ) );
         float skyA = max( uOpacity, twA );
-        gl_FragColor = vec4( ( skyC + tw ) * skyA, skyA * ( 1.0 - holeK ) );`);
+        float hzD = twDir.y + uHorizon;
+        float hz = uHaze * ( hzD < 0.0 ? 1.0 : exp( -hzD * 26.0 ) * 0.85 );
+        gl_FragColor = vec4( mix( ( skyC + tw ) * skyA, uHazeColor, hz ), max( skyA, hz ) * ( 1.0 - holeK ) );`);
     sky.material.blending = THREE.CustomBlending;
     sky.material.blendSrc = THREE.OneFactor;
     sky.material.blendDst = THREE.OneMinusSrcAlphaFactor;
@@ -88,6 +178,20 @@ export class Environment {
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.25;
     scene.add(sun, sun.target);
+    // Дальняя карта теней (см. FAR_SHADOW_LAYER): добавлена сразу за солнцем — в шейдере она вторая
+    const far = this.farSun = new THREE.DirectionalLight(0xffffff, 0);
+    far.castShadow = true;
+    far.shadow.mapSize.set(4096, 4096);
+    Object.assign(far.shadow.camera, { left: -FAR_SIZE, right: FAR_SIZE, top: FAR_SIZE, bottom: -FAR_SIZE, near: 1, far: 9000 });
+    far.shadow.camera.layers.set(FAR_SHADOW_LAYER);
+    far.shadow.bias = -0.0005;
+    far.shadow.normalBias = 1.2;
+    far.shadow.autoUpdate = false;   // встроенная отрисовка её не трогает — см. renderFarQuad
+    far.shadow.matrix.makeTranslation(100, 100, 100);   // пока карты нет — тени из неё нет нигде
+    scene.add(far, far.target);
+    const farCam = new THREE.OrthographicCamera(-FAR_SIZE, FAR_SIZE, FAR_SIZE, -FAR_SIZE, 1, 9000);
+    farCam.layers.set(FAR_SHADOW_LAYER);
+    this.farShadow = { center: new THREE.Vector3(1e9, 0, 0), dir: new THREE.Vector3(), matrix: new THREE.Matrix4(), cam: farCam, quad: -1, rts: null, back: 0, dirty: false, settle: 0, at: -1, off: true };
 
     this.hour = 17.0;                    // время суток, ч (старт — на подходе к закату)
     this.timeScale = 24 / (20 * 60);    // сутки за 20 минут
@@ -117,6 +221,7 @@ export class Environment {
 
     this.terrain = this.createTerrain();
     scene.add(this.terrain);
+    this.createFarLand();
     scene.add(this.createRiverChannel());
     scene.add(this.createQuay());
     scene.add(this.createPond());
@@ -247,7 +352,7 @@ export class Environment {
     this.lightDir.copy(this.sunDir.y > 0.05 ? this.sunDir : moonDir);
     if (this.sunDir.y > -0.05 && this.sunDir.y <= 0.05) this.lightDir.lerpVectors(moonDir, this.sunDir, (this.sunDir.y + 0.05) / 0.1).normalize();
     this.sun.color.copy(T.sun);
-    this.baseSunI = T.sunI * W.sunMul;
+    this.baseSunI = T.sunI * W.sunMul * lerp(1, SUN_K, 1 - T.night);
     this.baseHemi = T.hemi * (0.7 + 0.3 * W.sunMul);
     // Тропики: солнце уже в океане — песок светится отражённым лиловым небом, а не прямым светом
     if (tk > 0) { this.baseSunI *= 1 - 0.5 * tk; this.baseHemi *= 1 + 1.3 * tk; }
@@ -257,7 +362,7 @@ export class Environment {
     this.baseFog = T.fog.clone().lerp(new THREE.Color(T.night > 0.5 ? 0x0a0e14 : 0x4e555e), W.rain * 0.8);
     this.fogMul = W.fog * (1 + golden * 0.35) * (1 + 0.05 * tk);
     this.night = T.night;
-    this.exposure = T.exposure * (1 - 0.4 * W.rain);
+    this.exposure = T.exposure * (1 - 0.4 * W.rain) * lerp(1, DAY_EXPOSURE, 1 - T.night);
     this.clouds.count = tk > 0 ? Math.max(W.clouds, 160) : W.clouds;
     // Облака на закате подсвечены розово-золотым, ночью — тёмные
     this.cloudUniforms.uLight.value.setRGB(1, 0.99, 0.97).multiplyScalar(W.cloudLight * lerp(1, 0.12, T.night))
@@ -268,6 +373,102 @@ export class Environment {
     this.cloudUniforms.uSunCol.value.copy(T.sun).multiplyScalar(sunUp * (0.7 + 0.5 * (W.glow || 0) + 0.6 * tk));
     this.groundMat.userData.uWet.value = W.wet;
     this.rain.visible = W.rain > 0;
+  }
+
+  // Дальняя карта теней перерисовывается, только если солнце сдвинулось, герой ушёл от её центра
+  // или был удар (dirty — от world.impact; через пару секунд ещё раз, когда обломки улягутся).
+  // Вдали от Земли (космос, карты планет) она выключена: её матрица уводит всё за край карты
+  updateFarShadow(focus, camera) {
+    const F = this.farShadow, far = this.farSun;
+    if (camera.position.lengthSq() > (WORLD.terrainSize * 0.75) ** 2) {
+      if (!F.off) { F.off = true; F.quad = -1; far.shadow.matrix.makeTranslation(100, 100, 100); }
+      return;
+    }
+    // Карта рисуется по четверти за кадр (целиком — ~12 мс, заметный рывок)
+    if (F.quad >= 0) { this.renderFarQuad(); return; }
+    const turned = F.dir.dot(this.lightDir) < FAR_TURN;
+    const moved = Math.hypot(focus.x - F.center.x, focus.z - F.center.z) > FAR_MOVE;
+    const hit = (F.dirty && this.time - F.at > 0.5) || (F.settle > 0 && this.time > F.settle);
+    if (!(F.off || turned || moved || hit)) return;
+    if (hit && !F.dirty) F.settle = 0;
+    F.dirty = false;
+    F.at = this.time;
+    F.center.set(focus.x, 0, focus.z);
+    F.dir.copy(this.lightDir);
+    // Камера карты: как у three.js для направленного света; матрица тени — для всей карты
+    const cam = F.cam;
+    cam.position.copy(F.center).addScaledVector(this.lightDir, 4000);
+    cam.lookAt(F.center);
+    cam.updateMatrixWorld();
+    Object.assign(cam, { left: -FAR_SIZE, right: FAR_SIZE, top: FAR_SIZE, bottom: -FAR_SIZE });
+    cam.updateProjectionMatrix();
+    F.matrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+    F.quad = 0;
+    this.renderFarQuad();
+  }
+
+  // Четверть карты своим проходом глубины (как у three.js), только по слою FAR_SHADOW_LAYER:
+  // встроенная отрисовка теней отбирает объекты по слоям основной камеры и взяла бы всё подряд.
+  // Рисуем в запасной буфер; когда готовы все четыре четверти — буферы меняются вместе с матрицей
+  renderFarQuad() {
+    const F = this.farShadow, sh = this.farSun.shadow, R = this.renderer, scene = this.scene, cam = F.cam;
+    const size = sh.mapSize.x, half = size / 2;
+    if (!F.rts) {
+      F.rts = [0, 1].map(() => {
+        const rt = new THREE.WebGLRenderTarget(size, size, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+        rt.texture.name = 'farShadow';
+        rt.scissorTest = true;
+        return rt;
+      });
+      F.back = 0;
+    }
+    const q = F.quad, qx = q & 1, qy = q >> 1, rtB = F.rts[F.back];
+    Object.assign(cam, { left: -FAR_SIZE + qx * FAR_SIZE, bottom: -FAR_SIZE + qy * FAR_SIZE });
+    cam.right = cam.left + FAR_SIZE;
+    cam.top = cam.bottom + FAR_SIZE;
+    cam.updateProjectionMatrix();
+    rtB.viewport.set(qx * half, qy * half, half, half);
+    rtB.scissor.copy(rtB.viewport);
+    const rt = R.getRenderTarget(), auto = R.shadowMap.autoUpdate, need = R.shadowMap.needsUpdate, ov = scene.overrideMaterial;
+    const clear = R.getClearColor(_farClear), alpha = R.getClearAlpha(), mw = scene.matrixWorldAutoUpdate;
+    R.shadowMap.autoUpdate = R.shadowMap.needsUpdate = false;
+    // Дома неподвижны — их матрицы с прошлого кадра верны, пересчёт всей сцены (~20 тыс. узлов) не нужен
+    scene.matrixWorldAutoUpdate = false;
+    scene.overrideMaterial = FAR_DEPTH;
+    R.setRenderTarget(rtB);
+    R.setClearColor(0xffffff, 1);
+    R.clear();
+    R.render(scene, cam);
+    scene.overrideMaterial = ov;
+    scene.matrixWorldAutoUpdate = mw;
+    R.setClearColor(clear, alpha);
+    R.setRenderTarget(rt);
+    R.shadowMap.autoUpdate = auto;
+    R.shadowMap.needsUpdate = need;
+    if (++F.quad < 4) return;
+    F.quad = -1;
+    F.off = false;
+    sh.map = rtB;
+    sh.matrix.copy(F.matrix);
+    F.back = 1 - F.back;
+  }
+
+  // Размер дальней карты (качество G): буферы пересоздаются, карта рисуется заново
+  setFarShadowSize(n) {
+    const F = this.farShadow, sh = this.farSun.shadow;
+    sh.mapSize.set(n, n);
+    if (F.rts) for (const rt of F.rts) rt.dispose();
+    F.rts = null;
+    sh.map = null;
+    F.quad = -1;
+    F.off = true;
+    sh.matrix.makeTranslation(100, 100, 100);
+  }
+
+  // Удар: дальняя карта теней перерисуется (сразу и ещё раз, когда обломки улягутся)
+  farShadowHit() {
+    this.farShadow.dirty = true;
+    this.farShadow.settle = this.time + 2.5;
   }
 
   // Время идёт само; карта отражений неба пересчитывается, только когда солнце заметно сдвинулось
@@ -346,6 +547,17 @@ export class Environment {
     pmrem.dispose();
   }
 
+  // Расстояние до края городской земли (CITY_SDF) текстурой: 4 м на шаг, 128 — край, с фильтрацией
+  citySDFTexture() {
+    if (this._sdfTex) return this._sdfTex;
+    const g = CITY.grid, data = new Uint8Array(g * g);
+    for (let k = 0; k < g * g; k++) data[k] = Math.max(0, Math.min(255, Math.round(CITY_SDF[k] / 4 + 128)));
+    const tex = new THREE.DataTexture(data, g, g, THREE.RedFormat, THREE.UnsignedByteType);
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return (this._sdfTex = tex);
+  }
+
   // ---------------------------------------------------------------- земля с дорогами
   createGroundMaterial() {
     const g = CITY.grid;
@@ -361,7 +573,7 @@ export class Environment {
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, {
         uBlockMap: { value: tex },
-        uGrid: { value: g }, uBlock: { value: CITY.block }, uHalf: { value: HALF },
+        uGrid: { value: g }, uBlock: { value: CITY.block }, uHalf: { value: HALF }, uEast: { value: EAST }, uCitySDF: { value: this.citySDFTexture() },
         uRoad: { value: CITY.road * 0.5 }, uWalk: { value: CITY.road * 0.5 + CITY.sidewalk },
         uRiver: { value: new THREE.Vector2(RIVER_Z, RIVER_HALF_W) },
         uQuay: { value: QUAY_X },
@@ -384,7 +596,8 @@ export class Environment {
         .replace('#include <common>', `#include <common>
           varying vec3 vWPos;
           uniform sampler2D uBlockMap;
-          uniform float uGrid, uBlock, uHalf, uRoad, uWalk, uWet, uQuay;
+          uniform float uGrid, uBlock, uHalf, uEast, uRoad, uWalk, uWet, uQuay;
+          uniform sampler2D uCitySDF;
           uniform vec2 uRiver, uStadium;
           uniform vec4 uPark;
           uniform vec3 uPond;
@@ -401,7 +614,7 @@ export class Environment {
           }
           ${RIVER_GLSL}`)
         .replace('#include <color_fragment>', `#include <color_fragment>
-          float groundWet = 0.0, puddle = 0.0;
+          float groundWet = 0.0, puddle = 0.0, gAO = 1.0;
           {
             vec2 p = vWPos.xz;
             vec2 lp = mod(p, uBlock);
@@ -414,6 +627,8 @@ export class Environment {
             if (abs(p.y - riverZ(p.x)) < riverHW(p.x) && abs(p.x) < uHalf + 300.0) discard;
             // Море за набережной и пруд в парке — тоже вода
             if (inPlane > 0.5 && p.x > uQuay) discard;
+            // За неровным краем города — настоящий рельеф (см. CITY_SDF)
+            if ((texture2D(uCitySDF, (p + uHalf) / (uGrid * uBlock)).r * 255.0 - 128.0) * 4.0 > 0.0) discard;
             // Пляж — отдельная сетка песка со спуском в воду
             if (inPlane > 0.5 && p.x > uBeach.x && p.y > uBeach.y && p.y < uBeach.z) discard;
             float pondD = length(p - uPond.xy);
@@ -450,6 +665,13 @@ export class Environment {
             roads *= 1.0 - inMegaP;
 
             vec3 col = lot;
+            if (type < 0.5 && inMain > 0.5) {
+              // Дворы застройки разные: светлая плитка, тёплый камень, зелёный двор — а не сплошной серый
+              float bh = fract(sin(dot(bidx0, vec2(12.9898, 78.233))) * 43758.5453);
+              vec3 pave = mix(vec3(0.40, 0.38, 0.35), vec3(0.46, 0.41, 0.34), fract(bh * 7.1));
+              vec3 yard = mix(vec3(0.16, 0.26, 0.10), vec3(0.24, 0.33, 0.14), vnoise(p * 0.06));
+              col = bh < 0.3 ? yard : (bh < 0.75 ? pave : lot * 1.15);
+            }
             if (type > 0.5 && type < 1.5) {                                            // парк: площадь, кольцо, аллеи
               vec2 lq = lp - uBlock * 0.5;
               float r = length(lq);
@@ -510,6 +732,13 @@ export class Environment {
                 col = mix(col, plaza, step(length(bcen - uCampus.xy), 1.0));
               }
             }
+            // AO у линии застройки: тротуар у фасадов и двор у стен видят меньше неба
+            if (type < 0.5 && inMain > 0.5 && inPark < 0.5 && inMegaP < 0.5) {
+              float fd = abs(minD - uWalk);
+              gAO = mix(0.62, 1.0, smoothstep(0.0, 3.0, fd));
+              gAO *= mix(1.0, 0.85, step(uWalk, minD));                  // дворы в среднем закрыты домами
+              gAO = mix(gAO, 1.0, step(minD, uRoad) * 0.7);              // проезжая часть — почти открыта
+            }
             col = mix(col, walk, step(minD, uWalk));
             float isRoad = step(minD, uRoad);
             col = mix(col, asphalt, isRoad);
@@ -547,9 +776,23 @@ export class Environment {
             vec2 tile = abs(fract(p / 1.5) - 0.5);
             col *= 1.0 - inWalk * (1.0 - curb) * step(0.46, max(tile.x, tile.y)) * 0.25;
 
+            // Природа внутри сетки (пустой квартал): луг с перелесками, дорога — только по краю,
+            // за которым стоит не пустой квартал
+            if (inMain > 0.5 && type > 3.5 && type < 4.5) {
+              // Оба ближних края: по одному только ближайшему в углу квартала выходил треугольник травы
+              vec2 nbx = clamp(bidx0 + vec2(lp.x < uBlock * 0.5 ? -1.0 : 1.0, 0.0), 0.0, uGrid - 1.0);
+              vec2 nbz = clamp(bidx0 + vec2(0.0, lp.y < uBlock * 0.5 ? -1.0 : 1.0), 0.0, uGrid - 1.0);
+              float ntx = floor(floor(texture2D(uBlockMap, (nbx + 0.5) / uGrid).r * 255.0 + 0.5) / 16.0);
+              float ntz = floor(floor(texture2D(uBlockMap, (nbz + 0.5) / uGrid).r * 255.0 + 0.5) / 16.0);
+              float rx = (ntx > 3.5 && ntx < 4.5) ? 0.0 : step(d.x, uWalk);
+              float rz = (ntz > 3.5 && ntz < 4.5) ? 0.0 : step(d.y, uWalk);
+              roads *= max(rx, rz);
+              // В тон рельефу за краем города (его трава темнее городских газонов)
+              grass = mix(vec3(0.045, 0.09, 0.022), vec3(0.08, 0.125, 0.036), vnoise(p * 0.004) * 0.6 + vnoise(p * 0.03) * 0.4);
+            }
             col = mix(grass, col, roads);
             // Набережная: бетонная полоса между последней улицей и морем
-            if (inPlane > 0.5 && p.x > uHalf + uWalk) {
+            if (inPlane > 0.5 && p.x > uEast + uWalk) {
               col = vec3(0.42, 0.41, 0.39) * (0.9 + 0.1 * step(0.5, fract(p.y / 3.0)));
               col = mix(col, vec3(0.7, 0.6, 0.2), step(uQuay - 0.6, p.x) * 0.8); // кромка причала
             }
@@ -584,6 +827,9 @@ export class Environment {
             col *= 1.0 - groundWet * 0.35;
             diffuseColor.rgb = col;
           }`)
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+          reflectedLight.indirectDiffuse *= gAO;
+          reflectedLight.indirectSpecular *= gAO;`)
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
           roughnessFactor = mix(roughnessFactor, 0.12, groundWet);
           roughnessFactor = mix(roughnessFactor, 0.02, puddle);`);
@@ -599,45 +845,28 @@ export class Environment {
     // чтобы после разлома в видеокарту уходили только задетые плитки
     const colors = new Float32Array(W * W * 3), farmA = new Float32Array(W * W), meadowA = new Float32Array(W * W);
     const H = terrainHeights;
-    const cGrass = new THREE.Color(0x3d5a2a), cDry = new THREE.Color(0x6b6a3e), cRock = new THREE.Color(0x6a625a);
-    const cSnow = new THREE.Color(0xf2f4f8), cSand = new THREE.Color(0xcdb98e), cSea = new THREE.Color(0x4a5a52);
-    const cForest = new THREE.Color(0x1b2c14), cAlpine = new THREE.Color(0x56603a), cDark = new THREE.Color(0x4a443f);
-    const c = new THREE.Color();
     const cell = size / N;
-    const ss = THREE.MathUtils.smoothstep;
-
     for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
       const k = j * W + i, x = -size / 2 + i * cell, z = -size / 2 + j * cell;
-      const h = H[k];
       const hx = H[j * W + Math.min(N, i + 1)] - H[j * W + Math.max(0, i - 1)];
       const hz = H[Math.min(N, j + 1) * W + i] - H[Math.max(0, j - 1) * W + i];
-      const slope = Math.hypot(hx, hz) / (2 * cell);
-
-      c.copy(cGrass).lerp(cDry, ss(h, 150, 600));
-      // Альпийские луга над лесом, выше — камень, на высоте — снег (на крутых стенах снег не держится)
-      c.lerp(cAlpine, ss(h, 1100, 1500) * (1 - ss(h, 2200, 2800)));
-      c.lerp(cRock, Math.max(ss(h, 2200, 2900), ss(slope, 0.55, 0.95)));
-      c.lerp(cDark, ss(slope, 1.0, 1.6) * 0.6);
-      // Высоко (Эверест и свита) снег и лёд лежат почти везде, кроме отвесных стен
-      c.lerp(cSnow, Math.max(ss(h, 3200, 3900) * (1 - ss(slope, 1.0 + h * 0.00012, 1.6 + h * 0.00016)), ss(h, 4800, 6200) * (1 - ss(slope, 2.4, 3.4))));
-      c.lerp(cForest, Math.min(1, forestMask(x, z, h) * 1.4));
-      const beach = x > coastX(z) - 500 ? 1 - ss(h, 2, 12) : 0;
-      c.lerp(cSand, beach);
-      c.lerp(cSea, ss(-h, 3, 20));
-      colors[k * 3] = c.r; colors[k * 3 + 1] = c.g; colors[k * 3 + 2] = c.b;
-      // Равнины: поля (подальше от города, ровные места) и луга с цветами
-      const pk = plainK(x, z), flat = 1 - ss(slope, 0.06, 0.18), low = 1 - ss(h, 120, 260), dry = h > 0.5 ? 1 : 0;
-      farmA[k] = pk * flat * low * dry * ss(Math.hypot(x, z), 4200, 5600) * (1 - forestMask(x, z, h));
-      meadowA[k] = Math.max(0, pk * low * dry - farmA[k]);
+      terrainPaint(x, z, H[k], Math.hypot(hx, hz) / (2 * cell), colors, farmA, meadowA, k);
     }
     this.terrainData = { colors, farm: farmA, meadow: meadowA };
+    return this.createTerrainMeshes();
+  }
+
+  createTerrainMeshes() {
+    const N = TERRAIN_RES;
 
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uHoles = GROUND_HOLES;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vTPos;\nattribute float farm;\nattribute float meadow;\nvarying float vFarm;\nvarying float vMeadow;')
-        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvTPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFarm = farm;\nvMeadow = meadow;');
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvTPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFarm = farm;\nvMeadow = meadow;')
+        // Кривизна Земли — только у дальней земли за краем карты: горизонт уходит вниз, как в жизни
+        .replace('#include <begin_vertex>', CURVE_VERT);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying vec3 vTPos;
@@ -669,6 +898,20 @@ export class Environment {
             float near = 1.0 - smoothstep(60.0, 220.0, length(vTPos - cameraPosition));
             vec3 meadowCol = mix(grass, flower, near * 0.9);
             diffuseColor.rgb = mix(diffuseColor.rgb, meadowCol, smoothstep(0.3, 0.7, vMeadow) * 0.85);
+          }
+          {
+            // Рисовые террасы (как в Юго-Восточной Азии): на пологих склонах холмов вдали от города —
+            // уступы по горизонталям через 3,5 м, у каждого тёмная кромка; вдали полоски сливаются в тон
+            vec3 fn = normalize(cross(dFdx(vTPos), dFdy(vTPos)));
+            float sl = abs(fn.y);
+            float tz = smoothstep(0.55, 0.62, tn(vTPos.xz * 0.00025 + 7.0)) * smoothstep(0.8, 0.86, sl) * (1.0 - smoothstep(0.975, 0.99, sl))
+              * smoothstep(25.0, 60.0, vTPos.y) * (1.0 - smoothstep(500.0, 700.0, vTPos.y))
+              * smoothstep(9000.0, 12000.0, length(vTPos.xz)) * (1.0 - vFarm);
+            float ty = vTPos.y / 3.5, st = fract(ty);
+            float lip = smoothstep(0.82, 0.9, st) * (1.0 - smoothstep(0.94, 1.0, st)) * (1.0 - smoothstep(0.3, 0.8, fwidth(ty)));
+            vec3 paddy = mix(vec3(0.2, 0.36, 0.11), vec3(0.32, 0.44, 0.18), tn(vTPos.xz * 0.02 + floor(ty) * 3.1));
+            paddy = mix(paddy, vec3(0.11, 0.18, 0.07), lip);
+            diffuseColor.rgb = mix(diffuseColor.rgb, paddy, tz * 0.85);
           }`);
     };
     this.terrainMat = mat;
@@ -683,31 +926,51 @@ export class Environment {
     return group;
   }
 
-  // Плитка рельефа: вершины (i0..i0+T) × (j0..j0+T) общей сетки, та же триангуляция, что у PlaneGeometry
+  // Плитка рельефа: вершины (i0..i0+T) × (j0..j0+T) общей сетки, та же триангуляция, что у PlaneGeometry.
+  // Вдали плитка рисуется через 2, 4 или 8 вершин (свой индекс на каждый шаг, вершины общие),
+  // а щели на стыке с подробной соседкой закрывает «юбка» — опущенная вниз кромка
   makeTerrainTile(i0, j0, T, mat) {
     const N = TERRAIN_RES, size = WORLD.terrainSize, W = N + 1, cell = size / N, V = T + 1;
-    const pos = new Float32Array(V * V * 3), nrm = new Float32Array(V * V * 3), col = new Float32Array(V * V * 3);
-    const farm = new Float32Array(V * V), meadow = new Float32Array(V * V);
+    const nV = V * V + 4 * V;
+    const pos = new Float32Array(nV * 3), nrm = new Float32Array(nV * 3), col = new Float32Array(nV * 3);
+    const farm = new Float32Array(nV), meadow = new Float32Array(nV);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('farm', new THREE.BufferAttribute(farm, 1));
     geo.setAttribute('meadow', new THREE.BufferAttribute(meadow, 1));
-    const idx = [];
-    for (let b = 0; b < T; b++) for (let a = 0; a < T; a++) {
-      const p = b * V + a;
-      idx.push(p, p + V, p + 1, p + V, p + V + 1, p + 1);
+    // Кромки по порядку: низ, верх, левая, правая; skirt[e * V + t] — вершина плитки под юбкой
+    const edge = (e, t) => (e === 0 ? t : e === 1 ? T * V + t : e === 2 ? t * V : t * V + T);
+    const skirt = new Int32Array(4 * V);
+    for (let e = 0; e < 4; e++) for (let t = 0; t <= T; t++) skirt[e * V + t] = edge(e, t);
+    const lods = [];
+    for (let s = 1; s <= 8; s *= 2) {
+      const idx = [];
+      for (let b = 0; b < T; b += s) for (let a = 0; a < T; a += s) {
+        const p = b * V + a, q = p + s * V;
+        idx.push(p, q, p + s, q, q + s, p + s);
+      }
+      // Юбка с обеих сторон: щель видна с любой из соседних плиток
+      for (let e = 0; e < 4; e++) for (let t = 0; t < T; t += s) {
+        const a = edge(e, t), b = edge(e, t + s), c = V * V + e * V + t, d = c + s;
+        idx.push(a, b, d, a, d, c, a, d, b, a, c, d);
+      }
+      lods.push(new THREE.BufferAttribute(new Uint32Array(idx), 1));
     }
-    geo.setIndex(idx);
+    geo.setIndex(lods[0]);
     for (let b = 0; b <= T; b++) for (let a = 0; a <= T; a++) {
       const v = b * V + a;
       pos[v * 3] = -size / 2 + (i0 + a) * cell;
       pos[v * 3 + 2] = -size / 2 + (j0 + b) * cell;
     }
+    for (let k = 0; k < 4 * V; k++) {
+      pos[(V * V + k) * 3] = pos[skirt[k] * 3];
+      pos[(V * V + k) * 3 + 2] = pos[skirt[k] * 3 + 2];
+    }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
-    mesh.userData = { i0, j0, T };
+    mesh.userData = { i0, j0, T, skirt, lods, lod: 0 };
     this.refreshTerrainTile(mesh, 0, 0, T, T);
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
@@ -715,6 +978,73 @@ export class Environment {
   }
 
   // Перенести высоты, нормали и цвет из общих массивов в плитку (локальный прямоугольник a0..a1, b0..b1)
+  // Дальняя земля: за краем карты (50 км) мир продолжается до FAR_LAND — горы, равнины, берег и море,
+  // тот же рельеф и цвета, но крупной сеткой и без разрушений. Только для вида: летать туда нельзя
+  // (граница полёта — WORLD.limit). Кольца-квадраты от края карты, шаг растёт к горизонту
+  async createFarLand() {
+    const S0 = WORLD.terrainSize / 2, M = 144, ring = 4 * M;
+    const halves = [];
+    for (let h = S0; h < FAR_LAND * 1.02; h *= 1.022) halves.push(h);
+    const K = halves.length, n = K * ring;
+    const pts = new Float32Array(n * 2);
+    for (let r = 0; r < K; r++) for (let t = 0; t < ring; t++) {
+      // По периметру квадрата: стороны по M отрезков
+      const side = Math.floor(t / M), u = (t % M) / M * 2 - 1, h = halves[r];
+      const x = side === 0 ? u * h : side === 1 ? h : side === 2 ? -u * h : -h;
+      const z = side === 0 ? -h : side === 1 ? u * h : side === 2 ? h : -u * h;
+      pts[(r * ring + t) * 2] = x; pts[(r * ring + t) * 2 + 1] = z;
+    }
+    const hs = await farHeights(pts);
+    // +1 кольцо-юбка под внутренней кромкой: щелей у стыка с картой не видно
+    const total = n + ring;
+    const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
+    const farm = new Float32Array(total), meadow = new Float32Array(total);
+    const at = (r, t) => r * ring + ((t + ring) % ring);
+    const sea = WORLD.waterLevel - 0.6;
+    for (let v = 0; v < n; v++) {
+      // Дно моря — не мельче 40 м: вдали вода и дно иначе мерцают друг сквозь друга (буфер глубины)
+      pos[v * 3] = pts[v * 2]; pos[v * 3 + 1] = hs[v] < sea ? Math.min(hs[v], sea - 40) : hs[v]; pos[v * 3 + 2] = pts[v * 2 + 1];
+    }
+    for (let r = 0; r < K; r++) for (let t = 0; t < ring; t++) {
+      const v = at(r, t), a = at(Math.max(0, r - 1), t), b = at(Math.min(K - 1, r + 1), t), c = at(r, t - 1), d = at(r, t + 1);
+      const dr = Math.hypot(pos[b * 3] - pos[a * 3], pos[b * 3 + 2] - pos[a * 3 + 2]) || 1;
+      const dt = Math.hypot(pos[d * 3] - pos[c * 3], pos[d * 3 + 2] - pos[c * 3 + 2]) || 1;
+      const slope = Math.hypot((hs[b] - hs[a]) / dr, (hs[d] - hs[c]) / dt);
+      terrainPaint(pos[v * 3], pos[v * 3 + 2], hs[v], slope, col, farm, meadow, v);
+    }
+    for (let t = 0; t < ring; t++) {
+      const v = n + t, s0 = at(0, t);
+      pos[v * 3] = pos[s0 * 3]; pos[v * 3 + 1] = pos[s0 * 3 + 1] - TERRAIN_SKIRT; pos[v * 3 + 2] = pos[s0 * 3 + 2];
+      for (let c = 0; c < 3; c++) col[v * 3 + c] = col[s0 * 3 + c];
+    }
+    const idx = [];
+    for (let r = 0; r < K - 1; r++) for (let t = 0; t < ring; t++) {
+      const a = at(r, t), b = at(r, t + 1), c = at(r + 1, t), d = at(r + 1, t + 1);
+      idx.push(a, b, c, b, d, c);   // лицом вверх (по кольцам наружу, по периметру — по t)
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('farm', new THREE.BufferAttribute(farm, 1));
+    geo.setAttribute('meadow', new THREE.BufferAttribute(meadow, 1));
+    // Нормали — по самой земле, без отвесной юбки (иначе кромка у карты темнеет зубцами)
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const nrm = geo.attributes.normal.array;
+    for (let t = 0; t < ring; t++) {
+      const a = at(0, t), b = at(0, t + 1), c = n + t, d = n + ((t + 1) % ring);
+      idx.push(a, b, c, b, d, c, a, c, b, b, c, d);
+      for (let k = 0; k < 3; k++) nrm[c * 3 + k] = nrm[a * 3 + k];
+    }
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.terrainMat);
+    mesh.name = 'farLand';
+    mesh.layers.set(FAR_VIEW_LAYER);   // вблизи её закрывает сама карта — основной камере не нужна
+    this.terrain.add(mesh);
+    this.farLand = mesh;
+  }
+
   refreshTerrainTile(mesh, a0, b0, a1, b1) {
     const N = TERRAIN_RES, W = N + 1, cell = WORLD.terrainSize / N, H = terrainHeights, D = this.terrainData;
     const { i0, j0, T } = mesh.userData, V = T + 1, A = mesh.geometry.attributes;
@@ -729,12 +1059,41 @@ export class Environment {
       C[v * 3] = D.colors[k * 3]; C[v * 3 + 1] = D.colors[k * 3 + 1]; C[v * 3 + 2] = D.colors[k * 3 + 2];
       F[v] = D.farm[k]; M[v] = D.meadow[k];
     }
+    // Юбки под задетой кромкой
+    const S = mesh.userData.skirt;
+    for (let k = 0; k < S.length; k++) {
+      const v = S[k], a = v % V, b = (v - a) / V;
+      if (a < a0 || a > a1 || b < b0 || b > b1) continue;
+      const w = V * V + k;
+      P[w * 3 + 1] = P[v * 3 + 1] - TERRAIN_SKIRT;
+      for (let c = 0; c < 3; c++) { Nm[w * 3 + c] = Nm[v * 3 + c]; C[w * 3 + c] = C[v * 3 + c]; }
+      F[w] = F[v]; M[w] = M[v];
+    }
     for (const n of ['position', 'normal', 'color', 'farm', 'meadow']) A[n].needsUpdate = true;
+  }
+
+  // Подробность плиток рельефа по расстоянию до камеры (ячейка 87 м вблизи, 174/348/695 м вдали)
+  updateTerrainLOD(camera) {
+    const p = camera.position;
+    for (const tile of this.terrain.tiles) {
+      const d = tile.geometry.boundingBox.distanceToPoint(p);
+      // В дальний проход — только плитки, уходящие за дальнюю плоскость основной камеры (60 км)
+      const bb = tile.geometry.boundingBox;
+      const dx = Math.max(Math.abs(bb.min.x - p.x), Math.abs(bb.max.x - p.x)), dz = Math.max(Math.abs(bb.min.z - p.z), Math.abs(bb.max.z - p.z));
+      if (Math.hypot(dx, dz) > 55000) tile.layers.enable(FAR_VIEW_LAYER); else tile.layers.disable(FAR_VIEW_LAYER);
+      const lod = d < TERRAIN_LOD[0] ? 0 : d < TERRAIN_LOD[1] ? 1 : d < TERRAIN_LOD[2] ? 2 : 3;
+      if (lod === tile.userData.lod) continue;
+      tile.userData.lod = lod;
+      tile.geometry.setIndex(tile.userData.lods[lod]);
+    }
   }
 
   // Бетонный канал реки внутри города
   createRiverChannel() {
-    const len = PLANE_HALF + 10 + QUAY_X, cx = (QUAY_X - PLANE_HALF - 10) / 2, depth = -WORLD.riverBed;
+    // Канал — только в городе: западнее его края река течёт по долине рельефа
+    let x0 = -PLANE_HALF - 10;
+    while (x0 < 0 && citySDF(x0, RIVER_Z - 120) > -60 && citySDF(x0, RIVER_Z + 120) > -60) x0 += 25;
+    const len = QUAY_X - x0, cx = (QUAY_X + x0) / 2, depth = -WORLD.riverBed;
     const group = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.9 });
     const bed = new THREE.Mesh(new THREE.PlaneGeometry(len, RIVER_HALF_W * 2).rotateX(-Math.PI / 2), mat);
@@ -796,7 +1155,9 @@ export class Environment {
   }
 
   createWater() {
-    const geo = new THREE.PlaneGeometry(WORLD.terrainSize, WORLD.terrainSize, 1, 1).rotateX(-Math.PI / 2);
+    // Океан до горизонта: та же вода и в дальнем проходе (с высоты), без шва на 60 км.
+    // Сетка — чтобы за краем карты гладь изгибалась вместе с Землёй
+    const geo = new THREE.PlaneGeometry(FAR_LAND * 2.2, FAR_LAND * 2.2, 192, 192).rotateX(-Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({ color: 0x0f2a36, roughness: 0.035, metalness: 0.15, transparent: true, opacity: 0.92 });
     mat.userData.uTime = { value: 0 };
     mat.userData.uTropic = { value: 0 };
@@ -807,12 +1168,15 @@ export class Environment {
       shader.uniforms.uTropic = mat.userData.uTropic;
       shader.uniforms.uIsle = { value: new THREE.Vector4(ISLE.x, ISLE.z, ISLE.size, 0) };
       shader.uniforms.uIsleRot = { value: new THREE.Vector2(Math.cos(ISLE.rot), Math.sin(ISLE.rot)) };
-      shader.uniforms.uCover = { value: new THREE.Vector4(PLANE_HALF, RIVER_Z, RIVER_HALF_W, Math.min(QUAY_X, 1e6)) };
+      shader.uniforms.uCover = { value: new THREE.Vector4(HALF, RIVER_Z, RIVER_HALF_W, Math.min(QUAY_X, 1e6)) };
+      shader.uniforms.uCitySDF = { value: this.citySDFTexture() };
+      shader.uniforms.uGridSize = { value: CITY.grid * CITY.block };
       shader.uniforms.uCoverBeach = { value: new THREE.Vector3(BEACH.x0, BEACH.minZ, BEACH.maxZ) };
       shader.uniforms.uCoverPond = { value: new THREE.Vector3(POND.x, POND.z, POND.r) };
       shader.uniforms.uCoverTowns = { value: TOWNS.map((t) => new THREE.Vector3(t.x, t.z, (t.grid * CITY.block + 200) * 0.5)) };
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vWaterPos;')
+        .replace('#include <begin_vertex>', CURVE_VERT)
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWaterPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
@@ -823,6 +1187,8 @@ export class Environment {
           uniform vec4 uIsle;
           uniform vec2 uIsleRot;
           uniform vec4 uCover;
+          uniform sampler2D uCitySDF;
+          uniform float uGridSize;
           uniform vec3 uCoverBeach, uCoverPond;
           uniform vec3 uCoverTowns[${TOWNS.length}];
           float isleFoam = 0.0;
@@ -834,7 +1200,8 @@ export class Environment {
             // Те же вырезы, что у земли (русло, море за набережной, пляж, пруд), с запасом 8 м
             vec2 wp = vWaterPos.xz;
             const float M = 8.0;
-            bool covered = abs(wp.x) < uCover.x - M && abs(wp.y) < uCover.x - M
+            bool covered = abs(wp.x) < uCover.x && abs(wp.y) < uCover.x
+              && (texture2D(uCitySDF, (wp + uCover.x) / uGridSize).r * 255.0 - 128.0) * 4.0 < -M
               && abs(wp.y - riverZ(wp.x)) > riverHW(wp.x) + M
               && wp.x < uCover.w - M
               && !(wp.x > uCoverBeach.x - M && wp.y > uCoverBeach.y - M && wp.y < uCoverBeach.z + M)
@@ -892,6 +1259,8 @@ export class Environment {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.y = WORLD.waterLevel;
     mesh.receiveShadow = true;
+    mesh.layers.enable(FAR_VIEW_LAYER);
+    mesh.frustumCulled = false;
     return mesh;
   }
 
@@ -1064,6 +1433,7 @@ export class Environment {
     this.deckUniforms.uDark.value = this.W.rain;
     this.deck.position.set(camera.position.x, 1650, camera.position.z);
     this.deck.visible = this.deckUniforms.uCover.value > 0.02 && camera.position.y < 12000;
+    this.updateTerrainLOD(camera);
     if (active) this.stepTime(dt);
     // В космосе свет идёт от настоящего Солнца: выше атмосферы направление плавно уходит
     // от солнца времени суток к нему (поворотом — встречные направления не дают ноль).
@@ -1081,6 +1451,7 @@ export class Environment {
     this.water.material.userData.uTime.value = this.time;
     this.sun.position.copy(focus).addScaledVector(this.lightDir, 600);
     this.sun.target.position.copy(focus);
+    this.updateFarShadow(focus, camera);
 
     // Высота: небо темнеет и становится прозрачным, туман исчезает
     const alt = camera.position.y;
@@ -1088,15 +1459,28 @@ export class Environment {
     const skyOpacity = (1 - k) * (1 - this.night * 0.7);
     this.sky.material.uniforms.uOpacity.value = skyOpacity;
     this.sky.visible = skyOpacity > 0.01;
-    const fogK = 1 - smoothstep(800, 7000, alt);
+    // Дымка с высоты не пропадает, а редеет: вдали (50–150 км) земля тонет в голубой дали, как в жизни,
+    // и края мира не видно. Совсем уходит только к космосу, вместе с рельефом
+    // (с 10 км — половина дымки на ~200 км: видны дальние горы и леса, у горизонта всё тонет в голубом).
+    // Выше 16 км земля гуще уходит в дымку и только потом (20–26 км) растворяется
+    // в Землю-шар: полупрозрачный рельеф показывал бы стыки плиток и изнанку гор
+    const fogK = lerp(1, 0.07, smoothstep(600, 10000, alt)) * lerp(1, 6, smoothstep(16000, 24000, alt));
     this.scene.fog.density = WORLD.fogDensity * this.fogMul * fogK;
+    // С высоты видна дальняя земля: её (и весь рельеф с водой) рисует отдельный проход
+    // своей камерой — у основной ближняя плоскость 0,5 м, и при дальней плоскости в сотни км
+    // вода проступала бы сквозь равнины
+    this.farView = alt > 2500 && this.terrain.visible;
     this.scene.fog.color.copy(this.baseFog);
     this.cloudUniforms.uFogColor.value.copy(this.baseFog);
+    const su = this.sky.material.uniforms;
+    su.uHaze.value = smoothstep(1500, 6000, alt) * (1 - smoothstep(20000, 26000, alt));
+    su.uHorizon.value = Math.sqrt(2 * Math.max(0, alt) / 6371000);
+    su.uHazeColor.value.copy(this.baseFog);
     this.clouds.visible = alt < 9000;
     this.rain.visible = this.W.rain > 0 && alt < 1500;
 
     // Рельеф растворяется на большой высоте — дальше видна Земля-шар
-    const fade = 1 - smoothstep(11000, 24000, alt);
+    const fade = 1 - smoothstep(20000, 26000, alt);
     for (const m of [this.terrainMat, this.water.material]) {
       const isWater = m === this.water.material;
       const wantT = isWater || fade < 0.999;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY, WORLD } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { BEACH, beachHeight, PIER } from './layout.js';
+import { BEACH, beachHeight, beachShift, PIER } from './layout.js';
 
 // Городской пляж: песок со спуском в море, набегающая пена, набережная с пальмами
 // и скамейками, зонты, шежлонги, полотенца с загорающими, вышки спасателей,
@@ -35,18 +35,20 @@ export class Beach {
   // ---------------------------------------------------------------- песок
   createSand() {
     const L = BEACH.x1 + 320 - BEACH.x0, D = BEACH.maxZ - BEACH.minZ;
-    const geo = new THREE.PlaneGeometry(L, D, 90, 60).rotateX(-Math.PI / 2);
+    // Сетка ~3 × 6 м: дюны, кромка и цвета без ступенек (раньше вдоль берега шаг был 40 м)
+    const geo = new THREE.PlaneGeometry(L, D, Math.round(L / 3), Math.round(D / 6)).rotateX(-Math.PI / 2);
     geo.translate(BEACH.x0 + L / 2, 0, BEACH.minZ + D / 2);
     const P = geo.attributes.position, col = new Float32Array(P.count * 3);
     const dry = new THREE.Color(0xf7d596), wet = new THREE.Color(0xc29a62), deep = new THREE.Color(0x8f7f60), c = new THREE.Color();
     for (let i = 0; i < P.count; i++) {
       const x = P.getX(i), z = P.getZ(i);
       // Небольшие дюны на сухом песке
-      const t = x - BEACH.x0;
-      const dune = t < 75 ? Math.sin(z * 0.05 + t * 0.09) * Math.sin(z * 0.017) * 0.18 * Math.min(1, t / 10) : 0;
-      const y = beachHeight(x) + dune;
+      const t = x - BEACH.x0 - beachShift(z);
+      // Дюны на сухом песке: у набережной выше и шире, к воде сходят на нет
+      const dune = t < 75 ? (Math.sin(z * 0.05 + t * 0.09) * Math.sin(z * 0.017) * 0.18 + Math.max(0, Math.sin(z * 0.021 + 0.7)) * 0.55 * (1 - Math.min(1, t / 40))) * Math.min(1, (x - BEACH.x0) / 10) : 0;
+      const y = beachHeight(x, z) + dune;
       P.setY(i, y);
-      c.copy(dry).lerp(wet, THREE.MathUtils.smoothstep(y, -1.0, -1.6)).lerp(deep, THREE.MathUtils.smoothstep(y, -1.8, -4));
+      c.copy(dry).lerp(wet, 1 - THREE.MathUtils.smoothstep(y, -1.6, -0.95)).lerp(deep, 1 - THREE.MathUtils.smoothstep(y, -4, -1.8));
       col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -59,7 +61,9 @@ export class Beach {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying vec3 vSandPos;
+          float wetSand = 0.0;
           float sh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.35, wetSand);')
         .replace('#include <color_fragment>', `#include <color_fragment>
           {
             // Зерно песка и следы-рябь от ветра
@@ -67,6 +71,11 @@ export class Beach {
             float grain = sh(floor(p * 9.0)) * 0.08 + sh(floor(p * 2.3)) * 0.06;
             float ripple = sin(p.x * 1.7 + sin(p.y * 0.3) * 2.0) * 0.03;
             diffuseColor.rgb *= 1.08 + grain + ripple;
+            // Пятна плотного и рыхлого песка
+            diffuseColor.rgb *= 0.93 + 0.14 * sh(floor(p * 0.12)) * 0.5 + 0.07 * sin(p.x * 0.21 + p.y * 0.13);
+            // Мокрая полоса у воды темнее и блестит
+            wetSand = 1.0 - smoothstep(-1.5, -0.85, vSandPos.y);
+            diffuseColor.rgb *= 1.0 - wetSand * 0.32;
             // Извилистая велодорожка вдоль пляжа
             float bx = ${(BEACH.x0 + 22).toFixed(1)} + sin(p.y * 0.008) * 7.0 + sin(p.y * 0.021) * 2.5;
             float bike = 1.0 - smoothstep(1.6, 1.9, abs(p.x - bx));
@@ -85,7 +94,7 @@ export class Beach {
       const n = 40, pos = [];
       for (let i = 0; i < n; i++) {
         const x0 = BEACH.x0 + (i / n) * L, x1 = BEACH.x0 + ((i + 1) / n) * L;
-        const y0 = beachHeight(x0), y1 = beachHeight(x1);
+        const y0 = beachHeight(x0, z), y1 = beachHeight(x1, z);
         pos.push(x0, y0, z, x1, y1, z, x1, -16, z, x0, y0, z, x1, -16, z, x0, -16, z);
       }
       const sg = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -98,11 +107,21 @@ export class Beach {
   // Полоса пены у кромки воды: волны набегают на берег
   createFoam() {
     const D = BEACH.maxZ - BEACH.minZ;
-    const geo = new THREE.PlaneGeometry(18, D, 1, 120).rotateX(-Math.PI / 2).translate(WATERLINE + 1, WORLD.waterLevel + 0.06, BEACH.minZ + D / 2);
+    const geo = new THREE.PlaneGeometry(18, D, 1, 400).rotateX(-Math.PI / 2).translate(WATERLINE + 1, WORLD.waterLevel + 0.06, BEACH.minZ + D / 2);
     const mat = new THREE.ShaderMaterial({
       uniforms: { uTime: this.uTime },
       transparent: true, depthWrite: false,
-      vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      // Полоса сдвигается вслед за кромкой (beachShift: те же синусы и сужение к концам)
+      vertexShader: `varying vec3 vP;
+        void main() {
+          vec3 p = position;
+          float z = p.z;
+          float ends = min(1.0, smoothstep(${(BEACH.minZ + 320).toFixed(1)}, ${BEACH.minZ.toFixed(1)}, z) + smoothstep(${(BEACH.maxZ - 320).toFixed(1)}, ${BEACH.maxZ.toFixed(1)}, z));
+          float shift = sin(z * 0.0045) * 24.0 + sin(z * 0.013 + 1.3) * 8.0 - ends * 70.0;
+          vP = p;
+          p.x += shift;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
       fragmentShader: `uniform float uTime; varying vec3 vP;
         void main() {
           float x = (vP.x - ${(WATERLINE - 8).toFixed(1)}) / 18.0;   // 0 — у берега, 1 — в море
@@ -128,7 +147,9 @@ export class Beach {
     const add = (type, x, z, rot, color = 0xffffff, scale = 1, y = null) => {
       // Под пирсом и рядом с ним песок свободен
       if (type !== 'tallpalm' && Math.abs(z - PIER.z) < PIER.w / 2 + 4 && x < BEACH.x0 + PIER.len) return null;
-      const it = { type, x, z, y: y ?? beachHeight(x), rot, color, scale, alive: true };
+      // У сузившихся концов пляжа вещи не ставим в воду
+      if (type !== 'tallpalm' && type !== 'bench' && beachHeight(x, z) < WORLD.waterLevel + 0.3) return null;
+      const it = { type, x, z, y: y ?? beachHeight(x, z), rot, color, scale, alive: true };
       (groups[type] = groups[type] || []).push(it);
       this.items.push(it);
       return it;
@@ -155,7 +176,7 @@ export class Beach {
           else add('towel', lx, lz, Math.PI / 2 + (rnd() - 0.5) * 0.6, TOWEL[Math.floor(rnd() * TOWEL.length)]);
           // Загорающий человек
           if (rnd() < 0.55) {
-            const y = beachHeight(lx) + (lounge ? 0.38 : 0.03);
+            const y = beachHeight(lx, lz) + (lounge ? 0.38 : 0.03);
             if (Math.abs(lz - PIER.z) < PIER.w / 2 + 4) continue;
             const sb = add('sunbather', lx, lz, Math.PI / 2 + (rnd() - 0.5) * 0.4, SWIM[Math.floor(rnd() * SWIM.length)], 0.9 + rnd() * 0.15, y);
             if (sb) sb.skin = SKIN[Math.floor(rnd() * SKIN.length)];
@@ -165,7 +186,7 @@ export class Beach {
     }
     // Вышки спасателей и волейбольная сетка
     // Пастельные вышки спасателей
-    for (const z of [z0 + 150, z0 + 420, z1 - 380, z1 - 120]) add('tower', WATERLINE - 22, z, -Math.PI / 2, PASTEL[Math.floor(rnd() * PASTEL.length)]);
+    for (const z of [z0 + 420, z0 + 900, z1 - 900, z1 - 420]) add('tower', WATERLINE - 22 + beachShift(z), z, -Math.PI / 2, PASTEL[Math.floor(rnd() * PASTEL.length)]);
     // Парочки сидят у воды, лицом к морю (и закату)
     for (let i = 0; i < 46; i++) add('couple', x0 + 78 + rnd() * 40, z0 + rnd() * (z1 - z0), Math.PI / 2 + (rnd() - 0.5) * 0.5, 0xffffff, 0.95 + rnd() * 0.1);
     add('volley', x0 + 50, (z0 + z1) / 2, 0);

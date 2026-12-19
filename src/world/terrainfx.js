@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
-import { TERRAIN_RES, TERRAIN_TILE, terrainHeights, PLANE_HALF, islandHeight, terrainBaseRaw } from './layout.js';
+import { TERRAIN_RES, TERRAIN_TILE, terrainHeights, PLANE_HALF, islandHeight, terrainBaseRaw, cityD } from './layout.js';
 
 // Разрушаемые горы вокруг города. Рельеф — общая сетка высот (по ней считают физика, глыбы,
 // деревья) и плитки environment.terrain с теми же вершинами. Гора ломается как здание:
@@ -49,7 +49,7 @@ export class TerrainFX {
 
   // Горы — там, где земля берётся из сетки высот (вне города и острова)
   isMountain(x, z) {
-    if (Math.abs(x) < PLANE_HALF && Math.abs(z) < PLANE_HALF) return false;
+    if (cityD(x, z) < PLANE_HALF) return false;
     if (Math.abs(x) > SIZE / 2 - CELL || Math.abs(z) > SIZE / 2 - CELL) return false;
     return islandHeight(x, z) === null;
   }
