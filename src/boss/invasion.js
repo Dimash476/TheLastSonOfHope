@@ -32,6 +32,13 @@ const WAVE_GOAL = 7;    // столько солдат надо вывести �
 const WAVE_FIRST = 5;   // столько вступают в бой сразу; дальше по одному
 const WAVE_MAX = 150;   // с: дольше волна не тянется, генерал выходит сам
 const HERO_HP = 500;    // в этом режиме герой держит впятеро больше, чем в бою с Колоссом
+// Сложность: hurt — во сколько раз больнее герою, take — во сколько раз больнее генералу,
+// think — пауза между его решениями, grindCd — как редко он тащит героя по земле. Полос и счётчиков нет
+export const DIFFICULTY = {
+  easy: { title: 'Лёгкая', hurt: 0.6, take: 1.35, think: 1.4, grindCd: 1.3 },
+  normal: { title: 'Обычная', hurt: 1, take: 1, think: 1, grindCd: 1 },
+  hard: { title: 'Тяжёлая', hurt: 1.4, take: 0.75, think: 0.7, grindCd: 0.75 },
+};
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _p = new THREE.Vector3(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _r = new THREE.Vector3();
@@ -65,6 +72,7 @@ export class Invasion {
     this.hud = hud;
     this.camera = camera;
     this.camRig = camRig;
+    this.diff = DIFFICULTY.normal;
     this.active = false;
     this.ended = false;
     this.onEnd = null;
@@ -677,6 +685,7 @@ export class Invasion {
     const P = this.player, W = this.world;
     if (P.driven === this.seize.driven || (P.driven === this.chain.driven && this.chain.safe) || P.driven === this.combo.drive || P.driven === this.shipRun.drive) return;   // в серии, захвате, комбо и сцене тарана его не поймать
     if (!cont && this.time - this.lastHurt < minGap) return;
+    amount *= this.diff.hurt;
     this.heroHP = Math.max(0, this.heroHP - amount);
     this.lastHurtAny = this.time;
     this.hurtK = Math.min(1, this.hurtK + (cont ? amount * 0.04 : 0.55));

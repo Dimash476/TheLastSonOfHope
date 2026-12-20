@@ -14,6 +14,8 @@ export const YOKE = 2;                   // верхние ряды — коке
 const W = CAPE_W, H = CAPE_H, N = W * H, F0 = YOKE * W;   // F0 — первая свободная точка
 const FLARE = 3.8;        // во сколько раз ткань у подола шире кокетки (лишняя ширина уходит в складки)
 const SUB = 3, ITER = 2;  // подшаги за кадр и проходы ограничений на подшаг
+// Экономия: в зависании (форму держит осадка) и дальше FAR_CAM м от камеры хватает двух подшагов
+const SUB_LITE = 2, FAR_CAM = 40;
 const BEND = 0.3;         // жёсткость на изгиб вдоль (0..1): ткань тяжёлая, не ломается поперёк
 const BEND_X = 0.1;       // ...и поперёк: мягче — лишняя ширина уходит в вертикальные складки
 const SHEAR = 0.15;       // по косой нити ткань подаётся легко — так она и драпируется (жёсткая косая — это бумага)
@@ -56,11 +58,17 @@ const _mi = new THREE.Matrix4();
 export class Cape {
   // opts: { color, sheenColor } — цвет ткани (по умолчанию винный плащ героя);
   // flare, length — у плащей жителей Ксаррона свои (length — от кокетки до подола; без него модель
-  // подбирает длину до щиколоток)
+  // подбирает длину: hem — на сколько метров ниже щиколоток подол), shoulder — ширина кокетки в долях
+  // расстояния между плечевыми суставами (больше 1 — ткань ложится и на дельты)
   constructor(parent, opts = {}) {
     this.parent = parent; // группа модели персонажа (локальная система координат)
     this.flare = opts.flare ?? FLARE;
     this.length = opts.length ?? null;
+    this.hem = opts.hem ?? 0.3;
+    this.open = opts.open ?? 1.6;       // насколько висящий плащ раскрыт к подолу (доли ширины плеч сверх неё)
+    this.pleats = opts.pleats ?? PLEATS;
+    this.shoulder = opts.shoulder ?? 0.97;
+    this.camDist = 0;     // от камеры, м (ставит камера; дальше FAR_CAM ткань считается проще)
     this.pos = new Float32Array(N * 3);    // в мировых осях, начало — в начале группы модели
     this.prev = new Float32Array(N * 3);
     this.nrm = new Float32Array(N * 3);    // нормали ткани для воздуха
@@ -117,8 +125,8 @@ export class Cape {
     this.geo = geo;
     // Тяжёлая ткань с отливом; изнутри темнее, по краю — тёмная кайма (сверху — шов кокетки)
     const mat = new THREE.MeshPhysicalMaterial({
-      color: opts.color ?? 0x5e1424, roughness: 0.68, metalness: 0.0, side: THREE.DoubleSide,
-      sheen: 0.7, sheenRoughness: 0.45, sheenColor: opts.sheenColor ?? new THREE.Color(0.5, 0.16, 0.2),
+      color: opts.color ?? 0x5e1424, roughness: opts.roughness ?? 0.68, metalness: 0.0, side: THREE.DoubleSide,
+      sheen: opts.sheen ?? 0.7, sheenRoughness: opts.sheenRoughness ?? 0.45, sheenColor: opts.sheenColor ?? new THREE.Color(0.5, 0.16, 0.2),
     });
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
@@ -187,9 +195,9 @@ export class Cape {
       this.pattern(x, y, a); this.pattern(x, YOKE - 1, b);
       // Висящий плащ — колоколом: у плеч узко, к подолу раскрывается (до 2,6 ширины плеч), плавно; лишняя ширина — в складках,
       // они глубже к подолу; подол волной, края к низу заворачиваются вперёд
-      const rw = this.w0 * (1 + (this.flare - 1) * Math.pow(v, 1.3)), cm = Math.min(1, this.w0 * (1 + 1.6 * Math.pow(v, 1.4)) / rw);
-      const lam = rw * cm / PLEATS, amp = lam / (2 * Math.PI) * Math.sqrt(2 * (1 / (cm * cm) - 1));
-      const pp = x / (W - 1) * Math.PI * 2 * PLEATS, pleat = amp * (1 - Math.cos(pp));
+      const rw = this.w0 * (1 + (this.flare - 1) * Math.pow(v, 1.3)), cm = Math.min(1, this.w0 * (1 + this.open * Math.pow(v, 1.4)) / rw);
+      const lam = rw * cm / this.pleats, amp = lam / (2 * Math.PI) * Math.sqrt(2 * (1 / (cm * cm) - 1));
+      const pp = x / (W - 1) * Math.PI * 2 * this.pleats, pleat = amp * (1 - Math.cos(pp));
       const edge = Math.max(0, Math.abs(x / (W - 1) - 0.5) * 2 - 0.7) / 0.3;
       this.hang[k] = this.hang0[k] = a.x * cm;
       this.hangZ[k] = this.hangZ0[k] = 0.04 * v + 0.22 * v * v + pleat - 0.22 * edge * edge * v * v;
@@ -256,7 +264,9 @@ export class Cape {
     }
 
     const P = this.pos, Q = this.prev, Wm = this.w, NR = this.nrm;
-    const h = Math.min(Math.max(dt, 0), 1 / 30) / SUB;
+    const airLen = air.length();
+    const sub = this.camDist > FAR_CAM || airLen < DRAPE_AIR ? SUB_LITE : SUB;
+    const h = Math.min(Math.max(dt, 0), 1 / 30) / sub;
     if (!this.initialized) { this.init(g, bk); this.q0.copy(_q); }
     // Центр кокетки — ось, вокруг которой тело уносит ткань при рывке
     _pc.set(0, 0, 0);
@@ -265,7 +275,7 @@ export class Cape {
     // Корпус повернулся быстрее MAX_TURN — лишнее ткань поворачивает вместе с ним
     _dq.copy(_q).multiply(this.q0.invert());
     this.q0.copy(_q);
-    const ang = 2 * Math.acos(Math.min(1, Math.abs(_dq.w))), lim = MAX_TURN * h * SUB;
+    const ang = 2 * Math.acos(Math.min(1, Math.abs(_dq.w))), lim = MAX_TURN * h * sub;
     if (h > 0 && ang > lim) {
       _dq.slerp(_qI, lim / ang);
       for (const A of [P, Q]) for (let k = F0; k < N; k++) {
@@ -277,7 +287,6 @@ export class Cape {
     if (!(h > 1e-6)) { this.yOld.set(Y); this.writeGeometry(); return; }
 
     // Порывы бегут по потоку; поперёк — две оси
-    const airLen = air.length();
     const ad = airLen > 0.3 ? _ad.copy(air).divideScalar(airLen) : _ad.set(0, 0, 0);
     _e1.crossVectors(ad, up);
     if (_e1.lengthSq() < 1e-4) _e1.crossVectors(ad, bk);
@@ -306,9 +315,9 @@ export class Cape {
     if (_v.lengthSq() < 0.25) _v.copy(up).negate();
     _v.normalize();
     this.sd[9] = _v.x; this.sd[10] = _v.y; this.sd[11] = _v.z;
-    for (let s = 0; s < SUB; s++) {
+    for (let s = 0; s < sub; s++) {
       this.t += h;
-      const t = this.t, al = (s + 1) / SUB;
+      const t = this.t, al = (s + 1) / sub;
       // Лёгкий ветерок, когда стоим: медленно меняет силу и направление
       const bs = idle * (0.7 + 0.5 * Math.sin(t * 0.63)), bxw = Math.sin(t * 0.11) * bs, bzw = Math.cos(t * 0.13) * bs;
       const wt = Math.PI * 2 * BILLOW_HZ * t, wt2 = wt * 1.618;
@@ -378,7 +387,7 @@ export class Cape {
     for (let n = F0; n < N; n++) {
       const v = (((n / W) | 0) - (YOKE - 1)) / (H - YOKE), v2 = v * v * k, pp = PP[n];
       HG[n] = this.hang0[n] * (1 + (breathe - 1) * v);
-      HZ[n] = this.hangZ0[n] + 0.34 * v2 * Math.sin(pp / PLEATS * 2 + 2.4 * v - t);
+      HZ[n] = this.hangZ0[n] + 0.34 * v2 * Math.sin(pp / this.pleats * 2 + 2.4 * v - t);
       HY[n] = this.hangY0[n] + 0.16 * v2 * v * Math.sin(pp + 2.2 * v - t * 1.3);
     }
   }

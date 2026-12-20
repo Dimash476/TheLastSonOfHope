@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Kin, spaceK } from './kin.js';
 import { EyeLaser } from '../player/laser.js';
 import { PLAYER as P } from '../config.js';
-import { aimBlow, BLOW_WAY, blowQuat, followBlow, reelHit, whirlPose } from '../player/model.js';
+import { aimBlow, BLOW_WAY, blowQuat, followBlow, gripAt, reelHit, whirlPose } from '../player/model.js';
 import { lerp, clamp, smoothstep } from '../utils.js';
 
 // Генерал Ксарг: тот же размер и те же способности, что у героя — удары, заряженный удар, рывок,
@@ -32,6 +32,8 @@ const ARC_SPAN = Math.PI * 1.6;   // сколько круга он проход
 const ARC_TILT = 1.22;       // наклон круга: он почти стоит, дальняя часть уходит высоко в небо
 const RAM_FRONT = 0.8;      // рад: откуда камера смотрит в начале проноса (0 — прямо спереди)
 const RAM_WINDUP = 0.32;     // с: в конце проноса он тормозит и замахивается героем, как для броска
+// По земле: рука на горле, герой спиной по асфальту, асфальт рвётся бороздой. Вдавить, протащить, швырнуть
+const GRIND = { slam: 0.24, drag: 2.4, v0: 80, v1: 165, step: 3.5, cd: [35, 50], first: 22, high: 120 };
 const ATTACKS = ['chain', 'shoulder', 'grab', 'carry', 'combo', 'heavy', 'dive', 'hurl', 'laser', 'tackle'];
 // Удары его серии по порядку. Последний всегда сверху: в землю
 const KINDS = ['hook', 'straight', 'back'];
@@ -40,6 +42,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const _d = new THREE.Vector3(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _p = new THREE.Vector3(), _r = new THREE.Vector3();
 const _ls = new THREE.Vector3(), _lc = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _m4 = new THREE.Matrix4();
 
 const TAUNTS = [
   'Ты бьёшь, как они. С оглядкой.',
@@ -117,7 +120,8 @@ export class Xarg extends Kin {
     this.t = 0;
     this.place(at, face);
     this.root.visible = false;
-    this.cd = { laser: 3, heavy: 2, dive: 5, grab: 3, taunt: 6, hurl: 6, shoulder: 2, ship: 0, chase: 0, answer: 0, rest: 0 };
+    this.cd = { laser: 3, heavy: 2, dive: 5, grab: 3, taunt: 6, hurl: 6, shoulder: 2, ship: 0, chase: 0, answer: 0, rest: 0, grind: GRIND.first };
+    this.grindNext = false;
     this.mode = null;
     this.modeT = 0;
     this.modeS = 0;
@@ -289,6 +293,7 @@ export class Xarg extends Kin {
 
   damage(d, point, dir, kind) {
     if (!this.alive) return;
+    d *= this.inv.diff?.take ?? 1;
     this.hp -= d;
     // До последнего размена он не падает: его конец — отдельный кадр
     if (!this.inv.story.brawlOn) this.hp = Math.max(this.hp, XARG_HP * 0.12);
@@ -509,6 +514,8 @@ export class Xarg extends Kin {
     if (this.mode === 'circle' && r < 0.2) return;
     // Бежит к нему: до удара ещё далеко
     if (this.mode === 'ground' && d > 14 && r > 0.25) return;
+    // Время от времени: за горло и по земле
+    if (this.cd.grind <= 0 && this.canGrind()) { this.grindNext = true; this.startGrab(); return; }
     if (this.cd.grab <= 0) { this.startGrab(); return; }
     if (this.cd.shoulder <= 0 && d > 24 && r < 0.45) { this.startShoulder(); return; }
     if (H.grounded && this.cd.dive <= 0 && r < 0.3) { this.startDive(); return; }
@@ -781,12 +788,13 @@ export class Xarg extends Kin {
       if (res !== 'hit') return;
       this.anim.lift = 0;
       const r = Math.random();
-      this.beginCarry(r < 0.6 ? 'spin' : this.pos.y < 500 ? 'drive' : 'up');
+      this.beginCarry(this.grindNext ? 'grind' : r < 0.6 ? 'spin' : this.pos.y < 500 ? 'drive' : 'up');
+      this.grindNext = false;
       I.hurtHero(3, null, false, 0);
       I.fx.thud(0.7);
       return;
     }
-    if (this.t > 1.2) { this.anim.lift = 0; this.vel.multiplyScalar(0.2); this.go('recover'); this.recoverT = 0.6; }
+    if (this.t > 1.2) { this.anim.lift = 0; this.grindNext = false; this.vel.multiplyScalar(0.2); this.go('recover'); this.recoverT = 0.6; }
   }
 
   // Плечом с разгона: разворот боком и удар всем телом на полной скорости
@@ -869,6 +877,7 @@ export class Xarg extends Kin {
     this.carryMode = mode;
     if (mode === 'ram') { this.beginRam(); return; }
     if (mode === 'drive') { this.beginDrive(); return; }
+    if (mode === 'grind') { this.beginGrind(); return; }
     if (mode === 'spin') {
       this.throwAim(this.throwDir);
       this.beginWhirl(0.95);
@@ -909,7 +918,7 @@ export class Xarg extends Kin {
     this.carryT -= rdt;
     const k = 1 - clamp(this.carryT / this.carryAll, 0, 1), a = this.whirlA + this.whirlS * this.whirlD * k * k;
     this.vel.multiplyScalar(Math.exp(-8 * rdt));
-    whirlPose(this.c, a, 2.7, 0.1, _p, H.poseQ, this.poseQ);
+    whirlPose(this.c, a, 2.7, 0.1, _p, H.poseQ, this.poseQ, this);
     H.pos.copy(_p).addScaledVector(UP, -1);
     H.vel.set(-Math.sin(a), 0, Math.cos(a)).multiplyScalar(this.whirlS * 70 * k);
     this.syncHero();
@@ -962,7 +971,7 @@ export class Xarg extends Kin {
     else this.carryDir.set(-this.pos.x, 0, -this.pos.z).normalize();
     this.carryY = clamp(this.pos.y, 14, 30) + Math.max(0, this.W.city.groundHeightAt(this.pos.x, this.pos.z, -1e4));
     // Несёт через весь город: от этого кадра зависит вступление. Время идёт, когда он уже внизу, среди домов
-    this.carryT = this.carryAll = clamp(r / 340, 3.4, 4.4);
+    this.carryT = this.carryAll = clamp(r / 570, 2.3, 2.9);
     this.diveT = 1.8;
     this.ramT = 0;
     this.ramCam = 0;
@@ -986,11 +995,11 @@ export class Xarg extends Kin {
   // На какой угол довернуть, чтобы впереди был дом. Прямо по курсу есть — не доворачивает; нигде нет — null
   wallAhead() {
     const city = this.W.city;
-    for (const far of [75, 150]) {
+    for (const far of [120, 240]) {
       for (const a of [0, 0.22, -0.22, 0.45, -0.45]) {
         _v.copy(this.carryDir).applyAxisAngle(UP, a);
         _p.copy(this.pos).addScaledVector(_v, far).setY(this.carryY);
-        if (city.sphereQuery(_p, 14 * far / 75, this.hits).some((b) => b.alive)) return a;
+        if (city.sphereQuery(_p, 14 * far / 120, this.hits).some((b) => b.alive)) return a;
       }
     }
     return null;
@@ -1005,9 +1014,10 @@ export class Xarg extends Kin {
     const R = _r.crossVectors(D, UP);
     if (R.lengthSq() < 0.01) R.set(1, 0, 0);
     R.normalize().multiplyScalar(this.ramSide);
-    _lc.lerpVectors(this.c, H, 0.5);
+    // Он сам сдвинется на vel·dt уже после этого кадра, герой — уже там: без поправки на такой скорости камера отстаёт на метры
+    _lc.lerpVectors(this.c, H, 0.5).addScaledVector(this.vel, 0.5 * rdt);
     this.ramCam += rdt;
-    if (this.ramSwing === null && this.ramT > 0.9) this.ramSwing = this.ramCam;
+    if (this.ramSwing === null && this.ramT > 0.6) this.ramSwing = this.ramCam;
     const a = lerp(RAM_FRONT, Math.PI, this.ramSwing === null ? 0 : smoothstep(0, 0.6, this.ramCam - this.ramSwing));
     const e = (a - RAM_FRONT) / (Math.PI - RAM_FRONT), dist = lerp(8, 6.5, e);
     _ls.copy(_lc).addScaledVector(D, Math.cos(a) * dist).addScaledVector(R, 1.6 + Math.sin(a) * dist).addScaledVector(UP, lerp(1, 1.8, e));
@@ -1034,13 +1044,13 @@ export class Xarg extends Kin {
     else this.ramT += dt;
     // Внизу разгоняется весь пронос; в конце резко тормозит: замах для броска
     const windup = !high && this.carryT < RAM_WINDUP;
-    const v = high ? 420 : windup ? 150 : lerp(260, 470, smoothstep(0, this.carryAll - RAM_WINDUP, this.ramT));
+    const v = high ? 650 : windup ? 240 : lerp(430, 800, smoothstep(0, this.carryAll - RAM_WINDUP, this.ramT));
     // Ведёт героя в дома: если прямо по курсу пусто, чуть доворачивает к ближайшему впереди
     if (!high && !windup) {
       this.ramSteerT -= dt;
       if (this.ramSteerT <= 0) { this.ramSteerT = 0.25; this.ramAim = this.wallAhead(); }
       if (this.ramAim !== null) {
-        const turn = clamp(this.ramAim, -0.7 * dt, 0.7 * dt);
+        const turn = clamp(this.ramAim, -1.0 * dt, 1.0 * dt);
         this.carryDir.applyAxisAngle(UP, turn);
         this.ramAim -= turn;
       }
@@ -1109,6 +1119,134 @@ export class Xarg extends Kin {
     I.fx.play('rush');
     I.theme.duck(0.7);
     I.sayOnce('Дёргайся. Это всё, что тебе осталось.', 2.8);
+  }
+
+  // По земле можно, когда герой внизу, над городом, и бой идёт в дуэли
+  canGrind() {
+    const I = this.inv, H = I.player;
+    if (I.stage !== 'duel' || this.dist > 220 || I.pendingClimb) return false;
+    const gy = this.W.city.groundHeightAt(H.pos.x, H.pos.z, H.pos.y + 1);
+    return gy < 700 && H.pos.y - gy < GRIND.high;
+  }
+
+  // Рука на горле: вбивает героя спиной в асфальт и тащит по земле. Камера — за его спиной, от третьего лица
+  beginGrind() {
+    const I = this.inv, r = Math.hypot(this.pos.x, this.pos.z);
+    this.cd.grind = (GRIND.cd[0] + Math.random() * (GRIND.cd[1] - GRIND.cd[0])) * (I.diff?.grindCd ?? 1);
+    this.carryDir.copy(this.aimFlat).setY(0);
+    if (this.carryDir.lengthSq() < 0.01) this.carryDir.set(0, 0, 1);
+    this.carryDir.normalize();
+    // Далеко от центра — тащит к нему, через город
+    if (r > 900) this.carryDir.lerp(_v.set(-this.pos.x, 0, -this.pos.z).normalize(), 0.6).normalize();
+    this.carryT = this.carryAll = GRIND.slam + GRIND.drag;
+    this.grindFrom = this.inv.heroC.clone();
+    this.grindP = this.inv.heroC.clone();
+    this.grindPrev = this.inv.heroC.clone();
+    this.grindV = GRIND.v0;
+    this.grindD = 0;
+    this.grindHit = false;
+    this.grindHurtT = 0.45;
+    this.grindSide = Math.random() < 0.5 ? -1 : 1;
+    this.gripHero();
+    this.clearShot();
+    I.camRig.shot = this.shot;
+    this.placeGrindShot(0);
+    I.fx.cineFor(this.carryAll + 1.2);
+    I.fx.play('rush', { gain: 1 });
+    I.theme.duck(0.7);
+    I.sayOnce('Лежи. Как твой город.', 2.4);
+  }
+
+  grind(dt) {
+    const I = this.inv, H = I.player, W = this.W, city = W.city, D = this.carryDir, P = this.grindP;
+    this.carryT -= dt;
+    this.boosting = true;
+    this.smashed = 0;
+    const t = this.carryAll - this.carryT;
+    this.grindPrev.copy(P);
+    if (t < GRIND.slam) {
+      // Вниз, наискось: спиной в асфальт
+      const e = smoothstep(0, GRIND.slam, t);
+      _p.copy(this.grindFrom).addScaledVector(D, 26 * e);
+      _p.y = lerp(this.grindFrom.y, city.groundHeightAt(_p.x, _p.z, _p.y + 1) + 0.35, e * e);
+      P.copy(_p);
+    } else {
+      if (!this.grindHit) {
+        this.grindHit = true;
+        // Удар о землю: воронка, кольцо пыли, стоп-кадр
+        _p.copy(P).setY(city.groundHeightAt(P.x, P.z, P.y + 1));
+        W.effects.crater(_p.clone(), 9);
+        W.effects.shockwave(_p.clone(), { type: 'ring', radius: 40, life: 0.7, opacity: 0.7 });
+        W.dust.burst(_p, 30, { size: [5, 14], speed: 30, life: [1.2, 3], flat: true });
+        W.debris.explode(_p.clone(), 6, 30);
+        W.impact?.(_p.clone(), 14, 30);
+        I.fx.play('bigBoom', { gain: 1 });
+        I.fx.crashZoom(10, 0.25);
+        I.hurtHero(8, null, false, 0);
+        H.hitstop = Math.max(H.hitstop, 0.09);
+        reelHit(H.reel, 1, 0);
+      }
+      this.grindV = Math.min(GRIND.v1, this.grindV + 90 * dt);
+      P.addScaledVector(D, this.grindV * dt);
+      P.y = city.groundHeightAt(P.x, P.z, P.y + 2) + 0.35;
+      // Асфальт рвётся бороздой: каждые несколько метров — разлом, пыль, куски, искры назад
+      this.grindD += this.grindV * dt;
+      while (this.grindD > GRIND.step) {
+        this.grindD -= GRIND.step;
+        _p.copy(P).setY(P.y - 0.35);
+        I.fx.furrow(_p, this.grindV * 2);
+        W.sparks.burst(_p, 8, { size: [0.2, 0.7], speed: 26, life: [0.15, 0.5], color: 0xffc080, dir: _v.copy(D).negate().setY(0.4).normalize() });
+      }
+      // Что встретится на пути — стены, углы домов — ломается об героя
+      if (I.chain.ram(this.grindPrev, P, this.grindV)) {
+        I.hurtHero(3, null, false, 0);
+        H.hitstop = Math.max(H.hitstop, 0.035);
+        this.grindV *= 0.9;
+      }
+      this.grindHurtT -= dt;
+      if (this.grindHurtT <= 0) { this.grindHurtT = 0.45; I.hurtHero(2, null, false, 0); }
+    }
+    // Герой на спине, головой по ходу. Генерал над ним: рука вытянута вниз и вперёд, на горле
+    H.pos.copy(P).addScaledVector(UP, -1);
+    H.vel.copy(D).multiplyScalar(this.grindV);
+    _r.crossVectors(D, UP).normalize();
+    H.poseQ.setFromRotationMatrix(_m4.makeBasis(_r, D, UP));
+    this.syncHero();
+    _lc.copy(P).addScaledVector(D, 0.56).addScaledVector(UP, 0.2);   // горло
+    _d.copy(D).multiplyScalar(0.75).addScaledVector(UP, -0.66).normalize();
+    blowQuat(this.poseQ, _d, 0.5);
+    if (!gripAt(this.root, this.model, this.poseQ, _v.set(0, 0, 0), _ls)) _ls.copy(_d).multiplyScalar(1.3);
+    _p.copy(_lc).sub(_ls).addScaledVector(UP, -1);   // где должен оказаться pos генерала, чтобы кулак был на горле
+    if (dt > 0) this.vel.subVectors(_p, this.pos).divideScalar(dt);
+    this.grounded = false;
+    this.placeGrindShot(I.realDt || dt);
+    if (this.carryT > 0) return;
+    // Поднимает рывком и швыряет вперёд и вверх, дальше по улице
+    this.clearShot();
+    this.releaseHero();
+    this.boosting = false;
+    const dir = _v.copy(D).multiplyScalar(0.92).setY(0.3).normalize().clone();
+    I.hurtHero(DMG.hurl, dir.clone().multiplyScalar(560), false, 0);
+    this.bigHitFX(I.heroC.clone(), dir, 1);
+    I.fx.play('sonicBoom', { gain: 0.8 });
+    I.slowFor(0.3, 0.25);
+    this.startPunch(1);
+    this.go('recover');
+    this.recoverT = 0.6;
+  }
+
+  // От третьего лица за его спиной: низко над бороздой, впереди — герой под его рукой и улица
+  placeGrindShot(rdt) {
+    const I = this.inv, S = this.shot, D = this.carryDir, city = this.W.city;
+    _ls.crossVectors(D, UP).normalize().multiplyScalar(this.grindSide);
+    // Камера идёт за ним жёстко, без сглаживания: на такой скорости любое запаздывание — метры. Он сам сдвинется на vel·dt позже
+    _v.copy(this.pos).addScaledVector(this.vel, rdt).addScaledVector(UP, 1).addScaledVector(D, -5.5).addScaledVector(_ls, 1.3).addScaledVector(UP, 2.2);
+    const gy = city.groundHeightAt(_v.x, _v.z, _v.y + 1) + 0.8;
+    if (_v.y < gy) _v.y = gy;
+    S.pos.copy(_v);
+    S.look.copy(this.grindP).addScaledVector(D, 5);
+    S.roll = this.grindSide * 0.05;
+    S.fov = 60 - I.fx.zoom * 0.6;
   }
 
   // Рвётся к тому дому, что ближе всего по курсу: чтобы было чем бить
@@ -1216,6 +1354,7 @@ export class Xarg extends Kin {
     if (this.carryMode === 'spin') { this.whirl(); return; }
     if (this.carryMode === 'ram') { this.ram(dt); return; }
     if (this.carryMode === 'drive') { this.drive(dt); return; }
+    if (this.carryMode === 'grind') { this.grind(dt); return; }
     this.carryT -= dt;
     this.anim.lift = 1;
     const sk = spaceK(this.pos.y);
@@ -1674,7 +1813,7 @@ export class Xarg extends Kin {
     if (this.regainT > 0) return;
     this.go('neutral');
     this.setMode('press');
-    this.thinkT = lerp(this.tempo.think[0], this.tempo.think[1], Math.random());
+    this.thinkT = lerp(this.tempo.think[0], this.tempo.think[1], Math.random()) * (this.inv.diff?.think ?? 1);
     if (this.dist > 700 || this.cd.rest > 0 || this.inv.pendingClimb) return;
     // Пока собирался, герой ушёл: дальше обычная погоня, а не бросок через полнеба
     const H = this.inv.player;

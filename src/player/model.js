@@ -445,24 +445,43 @@ export function aimBlow(q, dir, b, rdt, rate) {
   else q.slerp(_bq2, 1 - Math.exp(-rate * rdt));
 }
 
-// Раскрутка: держащий в центре, вторая фигура на вытянутой руке летит по кругу, вытянувшись от центра.
-// Пишет в outC центр летящего тела, в victimQ его поворот, в holderQ поворот держащего
-const _wr = new THREE.Vector3(), _wt = new THREE.Vector3(), _wx = new THREE.Vector3();
-export function whirlPose(center, a, R, tilt, outC, victimQ, holderQ) {
+// Раскрутка: держащий в центре, вторая фигура летит по кругу на его вытянутой руке, за шею: голова у кулака,
+// ноги наружу. Пишет в outC центр летящего тела, в victimQ его поворот, в holderQ поворот держащего.
+// holder ({ root, model }) — тело держит именно его кулак (gripAt); без него — на расстоянии R от центра
+const _wr = new THREE.Vector3(), _wt = new THREE.Vector3(), _wx = new THREE.Vector3(), _wy = new THREE.Vector3();
+export const GRIP_NECK = 0.56;   // м: от центра тела до шеи
+export function whirlPose(center, a, R, tilt, outC, victimQ, holderQ, holder = null) {
   const cx = Math.cos(a), sz = Math.sin(a), ct = Math.cos(tilt);
   _wr.set(cx * ct, Math.sin(tilt), sz * ct);
-  outC.copy(center).addScaledVector(_wr, R);
   _wt.set(-sz, 0, cx);
-  _wx.crossVectors(_wr, _wt);
-  victimQ.setFromRotationMatrix(_bm.makeBasis(_wx, _wr, _wt));
+  _wy.copy(_wr).negate();
+  _wx.crossVectors(_wy, _wt);
+  victimQ.setFromRotationMatrix(_bm.makeBasis(_wx, _wy, _wt));
   blowQuat(holderQ, _wr, -0.22);
+  if (holder && gripAt(holder.root, holder.model, holderQ, center, outC)) outC.addScaledVector(_wr, GRIP_NECK);
+  else outC.copy(center).addScaledVector(_wr, R);
+}
+
+// Где окажется кулак (правый), если корпус повернуть в holderQ с центром в center, а рука в той же позе,
+// что в прошлом кадре: смещение кулака в осях тела берём из последнего кадра. На быстром вращении
+// так нет отставания на кадр, как если бы брали сам кулак. false — модель ещё не нарисована
+const _gp = new THREE.Vector3(), _gc = new THREE.Vector3(), _gs = new THREE.Vector3(), _gq = new THREE.Quaternion();
+export function gripAt(root, model, holderQ, center, out) {
+  if (!root || !model?.fistWorldPos) return false;
+  model.fistWorldPos('R', _gp);
+  root.matrixWorld.decompose(_gc, _gq, _gs);
+  _gp.sub(_gc);
+  if (_gp.lengthSq() < 1e-6 || _gp.lengthSq() > 16) return false;
+  _gp.applyQuaternion(_gq.invert());
+  out.copy(_gp).applyQuaternion(holderQ).add(center);
+  return true;
 }
 
 
 // Облики героя: число для шейдера костюма (uCivil) и плащ (у спасателя и у боди плаща нет — noCape, его прячет камера)
 export const SKINS = {
-  suit: { code: 0, cape: 0x5e1424, sheen: [0.5, 0.16, 0.2], boot: [0.115, 0.011, 0.022], title: 'Костюм' },
-  rescue: { code: 1, cape: 0x5e1424, sheen: [0.5, 0.16, 0.2], boot: [0.115, 0.011, 0.022], noCape: true, title: 'Форма спасателя' },
+  suit: { code: 0, cape: 0x72101a, sheen: [0.8, 0.13, 0.15], boot: [0.115, 0.011, 0.022], title: 'Костюм' },
+  rescue: { code: 1, cape: 0x72101a, sheen: [0.8, 0.13, 0.15], boot: [0.115, 0.011, 0.022], noCape: true, title: 'Форма спасателя' },
   xarron: { code: 2, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.03, 0.022, 0.014], title: 'Тёмная форма Ксаррона' },
   bodysuit: { code: 3, cape: 0x0c0c0f, sheen: [0.3, 0.21, 0.09], boot: [0.012, 0.012, 0.015], noCape: true, title: 'Боди Ксаррона' },
 };
@@ -559,7 +578,7 @@ function fitCape(model) {
   const bp = (n) => model.bonePos(n, new THREE.Vector3());
   const neck = bp('Neck'), sL = bp('LeftArm'), sR = bp('RightArm');
   const side = sL.clone().sub(sR);
-  const halfW = side.length() * 0.5 * 0.97;
+  const halfW = side.length() * 0.5 * (model.cape?.shoulder ?? 0.97);
   side.normalize();
   // Кокетка: верхний ряд — сверху на трапеции и плечи (на плечах чуть впереди — спереди видно, как ткань лежит
   // на них; за шеей — ниже, на спине), второй — на 6,5 см ниже, сзади
@@ -619,7 +638,7 @@ function fitCape(model) {
   // Сразу после загрузки кости бывают ещё не в позе — тогда подгонка выходит нелепой: пробуем в следующем кадре
   const yokeOk = yoke.every((y) => skinAt(y).distanceTo(y.p) < 0.01) && c1.distanceTo(neck) < 0.5;
   if (!yokeOk) return undefined;
-  return { yoke, spheres, caps, length: c1.distanceTo(feet) + 0.3 };
+  return { yoke, spheres, caps, length: c1.distanceTo(feet) };
 }
 
 export class HeroModel {
@@ -663,7 +682,9 @@ export class HeroModel {
       this.group.add(sk.scene);
       sk.scene.traverse((o) => { if (o.isMesh) o.visible = true; });
       this.skinned = sk;
-      this.cape = new Cape(this.group);
+      // Как на снимках: широкий от плеч (ложится на дельты), тяжёлый, почти прямыми крупными складками,
+      // подол над щиколотками; бархат — свет скользит по складкам
+      this.cape = new Cape(this.group, { shoulder: 1.18, flare: 3.2, open: 0.75, pleats: 5, hem: -0.25, roughness: 0.6, sheen: 1, sheenRoughness: 0.32 });
       this.setSkin(this.skin);
       this.readyRes(true);
     }).catch((e) => {
@@ -708,7 +729,7 @@ export class HeroModel {
     const f = this.capeFit;
     if (!f) return;   // undefined — подгонка не удалась, повторим в следующем кадре; null — тела нет
     this.capeSkin(f);
-    if (cape.length === null) cape.length = f.length;
+    if (cape.length === null) cape.length = f.length + cape.hem;
     cape.floorY = onGround ? 0.03 : null;
     cape.update(dt, gravity, wind, _capeB.set(0, 0, -1).applyQuaternion(this.rigQuat('chest')));
   }

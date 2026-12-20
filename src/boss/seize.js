@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { blowQuat, reelHit, whirlPose } from '../player/model.js';
-import { clamp } from '../utils.js';
+import { clamp, lerp, smoothstep } from '../utils.js';
 
 // Захват на R, как с предметами, только одной рукой за шею. Подлетать самому не надо: дальность та же, что у серии ударов.
 // Рука на горле, и дальше управление у игрока: герой несёт цель куда хочет, дома ломаются об неё.
@@ -13,9 +13,13 @@ const NECK = 0.56;      // м: от центра тела до шеи
 const THROAT = 0.2;     // м: от оси тела до горла
 const DRAG_SPEED = 60;  // м/с: с такой скорости цель в руке ломает дома
 const SHOT = 8;         // м: кадр раскрутки сбоку, обе фигуры целиком
+const WIND = [0.2, 0.17]; // с: замах перед броском — рука с целью уходит назад за плечо, потом хлёстко вперёд
+const WIND_BACK = 2.3;  // рад: насколько назад от линии броска уходит рука на замахе
 const CLOSED = ['wait', 'descend', 'stand', 'watch', 'approach', 'scene', 'meteor', 'beamlock', 'cut', 'brawl', 'climb', 'carry', 'tackle', 'dead', 'seized', 'held'];
 
 const UP = new THREE.Vector3(0, 1, 0);
+// Разница углов b − a, кратчайшим путём (−π..π)
+const angDiff = (b, a) => ((((b - a) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
 const _d = new THREE.Vector3(), _s = new THREE.Vector3(), _v = new THREE.Vector3(), _cp = new THREE.Vector3();
 const _p0 = new THREE.Vector3(), _r = new THREE.Vector3(), _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _m = new THREE.Matrix4();
@@ -88,6 +92,7 @@ export class Seize {
     if (!this.kin) { I.player.driven = null; return; }
     this.left -= rdt;
     if (this.state === 'rush') this.rush(rdt);
+    else if (this.state === 'wind') this.wind(rdt);
     else this.spin(rdt);
   }
 
@@ -218,14 +223,62 @@ export class Seize {
     else kin.state = 'fight';
   }
 
-  // ЛКМ или B: швыряет не останавливаясь, рука уходит в удар
+  // ЛКМ или B: замах — корпус скручивается, рука с целью уходит назад за плечо — и хлёстко вперёд, бросок на лету
   hurl() {
-    const I = this.inv, P = I.player;
-    this.throwAim(this.throwDir);
-    P.blow = { side: 'R', f: 1.75, k: 1, pitch: 0, kind: 'straight' };
+    const I = this.inv, P = I.player, T = this.throwAim(this.throwDir);
+    this.state = 'wind';
+    P.gripping = false;
+    P.driven = this.driven;
+    P.boosting = false;
+    P.blow = { side: 'R', f: 1.99, k: 1, pitch: 0, kind: 'straight' };
     P.punchSide = 'R';   // бросок шёл правой: следующий удар — левой
     P.poseQ = P.quat.clone();
-    I.fx.play('swing', { gain: 0.95, rate: 0.8 });
+    P.lockDir = new THREE.Vector3().copy(T);
+    // Углы руки вокруг корпуса: сейчас, на замахе (сзади справа) и в броске (по линии броска)
+    _s.copy(P.pos).addScaledVector(UP, 1);
+    this.wa0 = Math.atan2(this.kin.c.z - _s.z, this.kin.c.x - _s.x);
+    this.wt0 = Math.asin(clamp((this.kin.c.y - _s.y) / Math.max(0.1, this.kin.c.distanceTo(_s)), -0.9, 0.9));
+    this.waF = Math.atan2(T.z, T.x);
+    _r.crossVectors(T, UP);
+    if (_r.lengthSq() < 0.01) _r.set(1, 0, 0);
+    _r.normalize();
+    _v.set(T.x, 0, T.z).normalize().multiplyScalar(Math.cos(WIND_BACK)).addScaledVector(_r, Math.sin(WIND_BACK));
+    this.waB = Math.atan2(_v.z, _v.x);
+    this.wtF = Math.asin(clamp(T.y, -0.8, 0.8));
+    this.left = this.all = WIND[0] + WIND[1];
+    this.swung = false;
+    I.fx.play('swing', { gain: 0.7, rate: 0.6 });
+  }
+
+  wind(rdt) {
+    const I = this.inv, P = I.player, kin = this.kin, t = this.all - this.left;
+    P.vel.multiplyScalar(Math.exp(-2.5 * rdt));
+    P.pos.addScaledVector(P.vel, rdt);
+    I.chain.keepAbove(P);
+    _s.copy(P.pos).addScaledVector(UP, 1);
+    let a, tilt;
+    if (t < WIND[0]) {
+      // Назад и вверх, корпус скручивается от цели
+      const e = smoothstep(0, WIND[0], t);
+      a = this.wa0 + angDiff(this.waB, this.wa0) * e;
+      tilt = lerp(this.wt0, 0.55, e);
+    } else {
+      // Хлёстко вперёд, всё быстрее: по дуге через правый бок к линии броска
+      const e = Math.min(1, (t - WIND[0]) / WIND[1]);
+      a = this.waB + angDiff(this.waF, this.waB) * e * e;
+      tilt = lerp(0.55, this.wtF, e * e);
+      if (!this.swung && e > 0.35) {
+        this.swung = true;
+        I.fx.play('swing', { gain: 1, rate: 0.75 });
+        I.fx.play('whirl', { gain: 0.55, rate: 1.7 });
+      }
+    }
+    whirlPose(_s, a, 2.7, tilt, _cp, kin.poseQ, P.poseQ, P);
+    kin.pos.copy(_cp).addScaledVector(UP, -1);
+    kin.vel.set(0, 0, 0);
+    if (this.left > 0) return;
+    P.blow.f = 1.75;
+    P.hitstop = Math.max(P.hitstop, 0.05);
     this.release(false);
   }
 
@@ -294,7 +347,7 @@ export class Seize {
     P.pos.addScaledVector(P.vel, rdt);
     I.chain.keepAbove(P);
     _s.copy(P.pos).addScaledVector(UP, 1);
-    whirlPose(_s, a, 2.7, 0.1, _cp, kin.poseQ, P.poseQ);
+    whirlPose(_s, a, 2.7, 0.1, _cp, kin.poseQ, P.poseQ, P);
     kin.pos.copy(_cp).addScaledVector(UP, -1);
     P.lockDir.subVectors(_cp, _s).normalize();
     if (this.left <= 0) this.release();

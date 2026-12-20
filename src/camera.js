@@ -100,7 +100,10 @@ export class ThirdPersonCamera {
     // Кадр сцены «глазами героя» (shot.eyes): голова и плащ так же убраны
     const hide = first || !!this.shot?.eyes;
     const cape = player.model?.cape?.mesh;
-    if (cape) cape.visible = !hide && !player.noCape;
+    if (cape) {
+      cape.visible = !hide && !player.noCape;
+      player.model.cape.camDist = this.camera.position.distanceTo(player.pos);
+    }
     // Руки в кадре ближе прежней ближней плоскости — от первого лица она ближе; голову сжимаем в точку, чтобы не лезла в кадр
     this.baseNear ??= this.camera.near;
     this.camera.near = hide ? 0.12 : this.baseNear;

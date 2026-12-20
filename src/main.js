@@ -46,7 +46,7 @@ import { Trees } from './world/trees.js';
 import { Soundscape } from './soundscape.js';
 import { WildSound } from './wildsound.js';
 import { BossBattle } from './boss/battle.js';
-import { Invasion } from './boss/invasion.js';
+import { DIFFICULTY, Invasion } from './boss/invasion.js';
 import { installSunFog, createGodRaysPass, createGradePass, updateCinematic } from './fx/cinematic.js';
 import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
@@ -366,6 +366,23 @@ player.model.ready.then(() => {
   $('modes').style.visibility = '';
 });
 
+// Сложность Вторжения: в главном меню и на паузе во Вторжении; помнится в браузере
+const DIFF_KEY = 'tlsoh.difficulty';
+let diffKey = 'normal';
+try { const s = localStorage.getItem(DIFF_KEY); if (DIFFICULTY[s]) diffKey = s; } catch { /* без памяти — обычная */ }
+invasion.diff = DIFFICULTY[diffKey];
+function fillDiff() {
+  for (const b of document.querySelectorAll('[data-diff]')) b.classList.toggle('on', b.dataset.diff === diffKey);
+}
+for (const b of document.querySelectorAll('[data-diff]')) {
+  b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    diffKey = b.dataset.diff;
+    invasion.diff = DIFFICULTY[diffKey];
+    try { localStorage.setItem(DIFF_KEY, diffKey); } catch { /* только на эту игру */ }
+    fillDiff();
+  });
+}
 // Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
 let mode = null;            // 'sim' | 'boss' | 'invasion' | 'story'
@@ -376,6 +393,8 @@ const showMenu = (which) => {
   $('pause-btns').classList.toggle('hidden', which !== 'pause');
   $('wardrobe').classList.toggle('hidden', which !== 'pause');
   if (which === 'pause') fillWardrobe();
+  $('pause-diff').classList.toggle('hidden', which !== 'pause' || mode !== 'invasion');
+  fillDiff();
   $('battle-end').classList.toggle('hidden', which !== 'end');
   $('story-confirm').classList.add('hidden');
   if (which === 'story') fillStoryMenu();

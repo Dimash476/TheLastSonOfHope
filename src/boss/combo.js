@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { aimBlow, blowQuat, reelHit } from '../player/model.js';
+import { aimBlow, blowQuat, reelHit, whirlPose } from '../player/model.js';
 import { ALL_BODIES } from '../world/bodies.js';
 import { spaceK } from './kin.js';
 import { Streak } from './streak.js';
@@ -891,12 +891,12 @@ export class Combo {
       }
       const k = (u - F_SPIN) / F_SPIN_T, phi = Math.PI * 6 * k * k;
       const rad = _b.copy(D).multiplyScalar(Math.cos(phi)).addScaledVector(S, Math.sin(phi) * c.side);
-      c.kc.copy(c.pivot).addScaledVector(rad, 2.4).addScaledVector(UP, 0.3 * k);
-      blowQuat(kin.poseQ, rad, -1.2 * Math.min(1, k * 2));
-      this.syncKin();
       hc.copy(c.pivot);
       this.hero(hc);
-      blowQuat(_q, rad, -0.25 * k);
+      // Цель на вытянутой руке, за шею: голова у кулака, ноги наружу; чем быстрее, тем выше уходят
+      const a = Math.atan2(rad.z, rad.x);
+      whirlPose(hc, a, 2.4, 0.3 * k * 0.4, c.kc, kin.poseQ, _q, P);
+      this.syncKin();
       P.poseQ.copy(_q);
       P.lockDir.copy(rad);
       // Свист на каждом полуобороте, всё выше
