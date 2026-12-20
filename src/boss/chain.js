@@ -27,8 +27,17 @@ const BUF = 0.25;              // с: столько ждёт нажатие, п
 const FILM_COIL = 0.55;        // с: кулак у груди, локоть назад ещё на подлёте, цель уже растёт в кадре
 const FILM_DRIVE = 0.12;       // с: кулак идёт к цели
 const FILM_MIN = 0.8;          // с: подлёт не короче: замах успевают увидеть, даже если цель рядом
+const FILM_MAX = 2.0;          // с: и не дольше, как бы далеко она ни улетела
+const FILM_RATE = 280;         // м/с: с таким ходом рассчитан подлёт; издалека он дольше, и герой успевает провернуться
+const FILM_KICK = 4;           // во столько раз дальше обычного удар одним кадром уносит цель
+const FILM_TOP = 3200;         // м/с: но не быстрее: удар вверх иначе уносит её за километр, и в кадре она точкой
 const FILM_LUNGE = 1.35;       // в последний миг герой бросается вперёд быстрее, чем летел, и уходит от камеры
 const FILM_HOLD = 0.25;        // с: столько цель успевает отлететь, прежде чем герой пойдёт за ней
+const FILM_GAP = 340;          // м: нажатие ждёт, пока она отлетит хотя бы так далеко: подлёт долгий, как на видео
+const FILM_WAIT = 1.0;         // с: но после удара не дольше этого
+const FILM_CRUISE = 280;       // м/с: так герой летит за ней между ударами: не тормозит, а она всё равно уходит
+const FILM_NEAR = 40;          // м: к цели, которая встала или лежит, герой сам ближе не подходит
+const FILM_ROLL = 3;           // ударов серии без переворота: к ним камера только переходит на другую сторону
 const FILM_CUT = 0.6;          // с: столько после удара камера летит с героем за целью, дальше склейка
 const FILM_LEAN = 1.0;         // наклон корпуса в ударе: герой не встаёт в полёте, рука идёт вдоль линии полёта
 const FILM_COIL_LEAN = 0.6;    // на замахе корпус круче, грудь отвёрнута от цели; в рывке ложится в удар
@@ -97,6 +106,7 @@ export class Chain {
     this.film = false;     // удар идёт одним кадром, в настоящем времени
     this.filmRig = false;  // камера за плечом героя
     this.tele = false;     // камера на пути цели
+    this.followV = 0;      // м/с: ход героя за целью между ударами одним кадром
     this.driven = (dt) => this.chase(dt);
   }
 
@@ -334,7 +344,7 @@ export class Chain {
         if (this.windowT > 0.75) this.clearShot();
       }
       // Он уже решил идти наверх: следующего удара не будет, иначе подъём можно пропустить совсем
-      if (this.queued && this.windowT > (this.film ? FILM_HOLD : HOLD) && !I.pendingClimb) {
+      if (this.queued && this.windowT > (this.film ? FILM_HOLD : HOLD) && !I.pendingClimb && (!this.film || this.farEnough())) {
         this.beginChase();
         return;
       }
@@ -417,12 +427,13 @@ export class Chain {
     this.flank = (this.kind === 'hook' || this.kind === 'back') && this.from.lengthSq() > 0.05;
     if (this.flank) this.from.normalize().negate();
     if (this.film) {
-      this.left = this.all = clamp(d / 280, FILM_MIN, 1.6);
+      this.left = this.all = clamp(d / FILM_RATE, FILM_MIN, FILM_MAX);
       this.filmV = d / this.all;
       // Цель не начинает нового удара, пока он летит: прервать его может только то, что уже начато
       kin.thinkT = Math.max(kin.thinkT, this.all + 0.2);
-      // Длинный подлёт: герой один раз проворачивается вокруг своей оси, и успевает до замаха
-      this.barrelS = this.all - FILM_COIL - FILM_DRIVE > 0.45 && this.n % 2 ? this.side : 0;
+      // После первых FILM_ROLL ударов на длинном подлёте герой один раз проворачивается вокруг своей оси
+      // и успевает до замаха. Крутится в сторону бьющей руки, а руки чередуются: то вправо, то влево
+      this.barrelS = this.blows >= FILM_ROLL && this.all - FILM_COIL - FILM_DRIVE > 0.4 ? this.side : 0;
       I.timeScale = 1;
       this.startFilmShot(take);
     } else if (this.kind === 'shoulder') {
@@ -445,6 +456,7 @@ export class Chain {
   chase() {
     const I = this.inv, P = I.player, kin = this.kin;
     if (!kin) { P.driven = null; return; }
+    if (this.state === 'window') { this.follow(I.realDt); return; }
     // Цель исчезла раньше, чем кулак дошёл
     if (this.phase !== 'push' && this.phase !== 'plow' && !I.isTarget(kin)) { this.end(); return; }
     const rdt = I.realDt;
@@ -586,6 +598,33 @@ export class Chain {
       b.f = 2;
       this.contact();
     }
+  }
+
+  // Между ударами одним кадром герой не тормозит: летит за целью, как летел, и камера с ним.
+  // Ход сходит к FILM_CRUISE, но цель он не обгоняет. Своё управление (кроме W) сразу отдаёт героя игроку
+  follow(rdt) {
+    const I = this.inv, P = I.player, kin = this.kin, input = I.input;
+    if (!I.isTarget(kin) || (input && (input.moveX || input.moveY || input.boost || input.moveZ < 0))) { P.driven = null; return; }
+    const c = _s.copy(P.pos).addScaledVector(UP, 1);
+    _f.subVectors(kin.c, c);
+    const gap = _f.length();
+    _f.divideScalar(gap || 1);
+    this.followV = lerp(this.followV, FILM_CRUISE, 1 - Math.exp(-2 * rdt));
+    const v = Math.min(this.followV, Math.max(0, kin.vel.dot(_f)) + Math.max(0, gap - FILM_NEAR) * 2);
+    _d.copy(P.vel).normalize().lerp(_f, 1 - Math.exp(-3 * rdt)).normalize();
+    _p0.copy(P.pos);
+    P.pos.addScaledVector(_d, v * rdt);
+    P.vel.copy(_d).multiplyScalar(v);
+    if (Math.min(_p0.y, P.pos.y) < 700) this.ram(_p0, P.pos, v);
+    this.keepAbove(P);
+    P.lockDir = (P.lockDir || new THREE.Vector3()).copy(_d);
+  }
+
+  // Одним кадром следующий удар ждёт, пока цель отлетит подальше. Не ждёт, если она уже не удаляется
+  farEnough() {
+    const I = this.inv, kin = this.kin;
+    _v.subVectors(kin.c, I.heroC);
+    return _v.length() >= FILM_GAP || this.windowT >= FILM_WAIT || kin.vel.dot(_v) <= I.player.vel.dot(_v);
   }
 
   startCoil() {
@@ -819,10 +858,16 @@ export class Chain {
       return;
     }
     kin.go?.('knock');
-    this.launch(kin, dir, St.mul * (1 + c * 0.6) * (this.film ? 2 : 1));
+    this.launch(kin, dir, St.mul * (1 + c * 0.6) * (this.film ? FILM_KICK : 1));
+    if (this.film) kin.vel.clampLength(0, FILM_TOP);
     // Одним кадром герой не тормозит: летит за ней, а она всё равно уходит вдаль
     if (this.film) P.vel.copy(dir).multiplyScalar(clamp(kin.vel.length() * 0.7, 150, 420));
     this.openWindow();
+    // ...и до следующего удара его ведёт серия (follow), иначе обычный полёт без клавиш тормозит его за полсекунды
+    if (this.film) {
+      this.followV = P.vel.length();
+      P.driven = this.driven;
+    }
   }
 
   // Куда полетит цель: взгляд в момент нажатия и сам удар
@@ -989,7 +1034,8 @@ export class Chain {
       return;
     }
     this.placeFilmShot(realDt);
-    if (this.state !== 'chase' && this.relT > FILM_CUT) this.startTele();
+    // Следующий удар уже нажат: кадр не режем, камера летит с героем до самого замаха
+    if (this.state !== 'chase' && this.relT > FILM_CUT && !this.queued) this.startTele();
   }
 
   updateShot(realDt) {
