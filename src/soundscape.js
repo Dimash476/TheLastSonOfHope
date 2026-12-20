@@ -43,10 +43,10 @@ export class Soundscape {
     this.capeLfo = osc('sine', 9);
     const capeDepth = gain(0.5); this.capeLfo.connect(capeDepth).connect(capeAM.gain);
     loop(a.noise).connect(filt('bandpass', 320, 0.6)).connect(filt('lowpass', 900)).connect(capeAM).connect(this.capeGain).connect(a.master);
-    // --- гул сверхзвука: глубокий рокот
+    // --- гул сверхзвука: глубокий рокот — только шум. Тон 38 Гц под ним всё время полёта на Shift
+    // звучал ровной нотой «как корабль или чёрная дыра» (автор, 20 декабря) — убран
     this.sonicGain = gain();
     loop(a.brown).connect(filt('lowpass', 140)).connect(this.sonicGain).connect(a.master);
-    osc('sine', 38).connect(gain(0.4)).connect(this.sonicGain);
     // --- тонкий свист разреженного воздуха на высоте
     this.highGain = gain();
     loop(a.noise).connect(filt('highpass', 2600)).connect(this.highGain).connect(a.master);

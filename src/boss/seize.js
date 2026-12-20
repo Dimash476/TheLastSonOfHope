@@ -15,6 +15,8 @@ const DRAG_SPEED = 60;  // м/с: с такой скорости цель в р�
 const SHOT = 8;         // м: кадр раскрутки сбоку, обе фигуры целиком
 const WIND = [0.2, 0.17]; // с: замах перед броском — рука с целью уходит назад за плечо, потом хлёстко вперёд
 const WIND_BACK = 2.3;  // рад: насколько назад от линии броска уходит рука на замахе
+const SPIN_FAR = 2;     // во столько раз дальше обычного броска генерал улетает после раскрутки (F)
+const SPIN_WATCH = 1.8; // с: столько камера раскрутки провожает его полёт (после обычного броска — 0,7 с)
 const CLOSED = ['wait', 'descend', 'stand', 'watch', 'approach', 'scene', 'meteor', 'beamlock', 'cut', 'brawl', 'climb', 'carry', 'tackle', 'dead', 'seized', 'held'];
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -353,7 +355,8 @@ export class Seize {
     if (this.left <= 0) this.release();
   }
 
-  // Рука разжимается: цель уносит, и начинается окно серии. После раскрутки герой гасит ход, на лету летит дальше
+  // Рука разжимается: цель уносит, и начинается окно серии. После раскрутки (stop, зовёт только spin) герой гасит ход,
+  // а генерал улетает вдвое дальше и камера дольше провожает его; после броска из хватки герой летит дальше
   release(stop = true) {
     const I = this.inv, P = I.player, kin = this.kin, dir = this.throwDir.clone();
     this.finish();
@@ -367,8 +370,9 @@ export class Seize {
       kin.finalHit = true;
     } else kin.state = 'fight';
     this.watch = kin;
-    this.watchT = 0.7;
+    this.watchT = stop ? SPIN_WATCH : 0.7;
     kin.receive('throw', 1, kin.c.clone(), dir);
+    if (stop && kin.kind === 'general' && kin.state === 'knock') kin.vel.multiplyScalar(SPIN_FAR);
     I.fx.chainRelease(kin.c, dir, 4, false, kin);
     I.fx.play('sonicBoom', { gain: 0.9 });
     I.fx.crashZoom(14, 0.4);

@@ -32,8 +32,10 @@ const ARC_SPAN = Math.PI * 1.6;   // сколько круга он проход
 const ARC_TILT = 1.22;       // наклон круга: он почти стоит, дальняя часть уходит высоко в небо
 const RAM_FRONT = 0.8;      // рад: откуда камера смотрит в начале проноса (0 — прямо спереди)
 const RAM_WINDUP = 0.32;     // с: в конце проноса он тормозит и замахивается героем, как для броска
-// По земле: рука на горле, герой спиной по асфальту, асфальт рвётся бороздой. Вдавить, протащить, швырнуть
-const GRIND = { slam: 0.24, drag: 2.4, v0: 80, v1: 165, step: 3.5, cd: [35, 50], first: 22, high: 120 };
+// По земле: рука на горле, герой спиной по асфальту, асфальт рвётся бороздой. Вдавить (slam, с), протащить (drag, с;
+// разгон v0 → v1 м/с с ускорением acc, разлом каждые step м, на большой скорости реже), раз в bounce с оторвать
+// от земли на hop с и вбить снова, в конце поднять за горло (lift, с) и ударить: герой улетает на punch м/с
+const GRIND = { slam: 0.22, drag: 4.2, v0: 150, v1: 320, acc: 170, step: 3.5, bounce: 1.1, hop: 0.28, lift: 0.42, punch: 950, cd: [35, 50], first: 22, high: 120 };
 const ATTACKS = ['chain', 'shoulder', 'grab', 'carry', 'combo', 'heavy', 'dive', 'hurl', 'laser', 'tackle'];
 // Удары его серии по порядку. Последний всегда сверху: в землю
 const KINDS = ['hook', 'straight', 'back'];
@@ -1138,7 +1140,8 @@ export class Xarg extends Kin {
     this.carryDir.normalize();
     // Далеко от центра — тащит к нему, через город
     if (r > 900) this.carryDir.lerp(_v.set(-this.pos.x, 0, -this.pos.z).normalize(), 0.6).normalize();
-    this.carryT = this.carryAll = GRIND.slam + GRIND.drag;
+    this.carryT = this.carryAll = GRIND.slam + GRIND.drag + GRIND.lift;
+    this.grindB = GRIND.bounce;
     this.grindFrom = this.inv.heroC.clone();
     this.grindP = this.inv.heroC.clone();
     this.grindPrev = this.inv.heroC.clone();
@@ -1162,40 +1165,38 @@ export class Xarg extends Kin {
     this.carryT -= dt;
     this.boosting = true;
     this.smashed = 0;
-    const t = this.carryAll - this.carryT;
+    const t = this.carryAll - this.carryT, end = GRIND.slam + GRIND.drag;
     this.grindPrev.copy(P);
+    let up = 0;   // 0 — герой лежит на спине, 1 — поднят за горло перед ударом
     if (t < GRIND.slam) {
       // Вниз, наискось: спиной в асфальт
       const e = smoothstep(0, GRIND.slam, t);
       _p.copy(this.grindFrom).addScaledVector(D, 26 * e);
       _p.y = lerp(this.grindFrom.y, city.groundHeightAt(_p.x, _p.z, _p.y + 1) + 0.35, e * e);
       P.copy(_p);
-    } else {
+    } else if (t < end) {
       if (!this.grindHit) {
         this.grindHit = true;
-        // Удар о землю: воронка, кольцо пыли, стоп-кадр
-        _p.copy(P).setY(city.groundHeightAt(P.x, P.z, P.y + 1));
-        W.effects.crater(_p.clone(), 9);
-        W.effects.shockwave(_p.clone(), { type: 'ring', radius: 40, life: 0.7, opacity: 0.7 });
-        W.dust.burst(_p, 30, { size: [5, 14], speed: 30, life: [1.2, 3], flat: true });
-        W.debris.explode(_p.clone(), 6, 30);
-        W.impact?.(_p.clone(), 14, 30);
-        I.fx.play('bigBoom', { gain: 1 });
-        I.fx.crashZoom(10, 0.25);
-        I.hurtHero(8, null, false, 0);
-        H.hitstop = Math.max(H.hitstop, 0.09);
-        reelHit(H.reel, 1, 0);
+        this.grindSmash(P, 1);
       }
-      this.grindV = Math.min(GRIND.v1, this.grindV + 90 * dt);
+      this.grindV = Math.min(GRIND.v1, this.grindV + GRIND.acc * dt);
       P.addScaledVector(D, this.grindV * dt);
-      P.y = city.groundHeightAt(P.x, P.z, P.y + 2) + 0.35;
-      // Асфальт рвётся бороздой: каждые несколько метров — разлом, пыль, куски, искры назад
-      this.grindD += this.grindV * dt;
-      while (this.grindD > GRIND.step) {
-        this.grindD -= GRIND.step;
+      // Раз в bounce с отрывает от асфальта и вбивает снова
+      this.grindB -= dt;
+      const hop = this.grindB < GRIND.hop ? Math.sin(Math.PI * clamp(1 - this.grindB / GRIND.hop, 0, 1)) * 3 : 0;
+      P.y = city.groundHeightAt(P.x, P.z, P.y + 2) + 0.35 + hop;
+      if (this.grindB <= 0) {
+        this.grindB = GRIND.bounce;
+        this.grindSmash(P, 0.7);
+      }
+      // Асфальт рвётся бороздой: разлом, пыль, куски, искры назад. На большой скорости разломы реже, но идут сплошь
+      if (hop < 0.5) this.grindD += this.grindV * dt;
+      const step = GRIND.step * Math.max(1, this.grindV / 120);
+      while (this.grindD > step) {
+        this.grindD -= step;
         _p.copy(P).setY(P.y - 0.35);
         I.fx.furrow(_p, this.grindV * 2);
-        W.sparks.burst(_p, 8, { size: [0.2, 0.7], speed: 26, life: [0.15, 0.5], color: 0xffc080, dir: _v.copy(D).negate().setY(0.4).normalize() });
+        W.sparks.burst(_p, 10, { size: [0.2, 0.8], speed: 34, life: [0.15, 0.55], color: 0xffc080, dir: _v.copy(D).negate().setY(0.4).normalize() });
       }
       // Что встретится на пути — стены, углы домов — ломается об героя
       if (I.chain.ram(this.grindPrev, P, this.grindV)) {
@@ -1205,15 +1206,22 @@ export class Xarg extends Kin {
       }
       this.grindHurtT -= dt;
       if (this.grindHurtT <= 0) { this.grindHurtT = 0.45; I.hurtHero(2, null, false, 0); }
+    } else {
+      // Встал как вкопанный и поднимает его за горло перед собой: сейчас ударит
+      up = smoothstep(0, GRIND.lift, t - end);
+      this.grindV *= Math.exp(-9 * dt);
+      P.addScaledVector(D, this.grindV * dt);
+      P.y = city.groundHeightAt(P.x, P.z, P.y + 2) + lerp(0.35, 1.5, up);
     }
-    // Герой на спине, головой по ходу. Генерал над ним: рука вытянута вниз и вперёд, на горле
+    // Лёжа герой на спине, головой по ходу; поднятый — стоит грудью к генералу. Генерал над ним: рука на горле
     H.pos.copy(P).addScaledVector(UP, -1);
     H.vel.copy(D).multiplyScalar(this.grindV);
     _r.crossVectors(D, UP).normalize();
     H.poseQ.setFromRotationMatrix(_m4.makeBasis(_r, D, UP));
+    if (up > 0) H.poseQ.slerp(_q.setFromRotationMatrix(_m4.makeBasis(_r, UP, _v.copy(D).negate())), up);
     this.syncHero();
-    _lc.copy(P).addScaledVector(D, 0.56).addScaledVector(UP, 0.2);   // горло
-    _d.copy(D).multiplyScalar(0.75).addScaledVector(UP, -0.66).normalize();
+    _lc.copy(P).addScaledVector(D, lerp(0.56, -0.2, up)).addScaledVector(UP, lerp(0.2, 0.56, up));   // горло
+    _d.copy(D).multiplyScalar(lerp(0.75, 0.97, up)).addScaledVector(UP, lerp(-0.66, 0.15, up)).normalize();
     blowQuat(this.poseQ, _d, 0.5);
     if (!gripAt(this.root, this.model, this.poseQ, _v.set(0, 0, 0), _ls)) _ls.copy(_d).multiplyScalar(1.3);
     _p.copy(_lc).sub(_ls).addScaledVector(UP, -1);   // где должен оказаться pos генерала, чтобы кулак был на горле
@@ -1221,18 +1229,41 @@ export class Xarg extends Kin {
     this.grounded = false;
     this.placeGrindShot(I.realDt || dt);
     if (this.carryT > 0) return;
-    // Поднимает рывком и швыряет вперёд и вверх, дальше по улице
-    this.clearShot();
+    // Удар в грудь: героя уносит вдоль улицы. Камера за спиной генерала провожает его полёт (updateShot)
     this.releaseHero();
     this.boosting = false;
-    const dir = _v.copy(D).multiplyScalar(0.92).setY(0.3).normalize().clone();
-    I.hurtHero(DMG.hurl, dir.clone().multiplyScalar(560), false, 0);
-    this.bigHitFX(I.heroC.clone(), dir, 1);
-    I.fx.play('sonicBoom', { gain: 0.8 });
-    I.slowFor(0.3, 0.25);
+    const dir = _v.copy(D).multiplyScalar(0.95).setY(0.2).normalize().clone(), hit = I.heroC.clone();
+    I.hurtHero(Math.round(DMG.hurl * 1.6), dir.clone().multiplyScalar(GRIND.punch), false, 0);
+    // Вдали от центра hurtHero оставляет от отброса одно направление (arenaDir): скорость удара — как есть
+    if (H.knockT > 0 && !I.heroDown) H.vel.copy(dir).multiplyScalar(GRIND.punch);
+    this.bigHitFX(hit, dir, 1.4);
+    W.effects.shockwave(hit.clone(), { type: 'ring', radius: 70, life: 0.8, opacity: 0.8 });
+    I.fx.airRing(hit, dir, 40, 0.6, 0.55);
+    I.fx.play('sonicBoom', { gain: 1 });
+    I.fx.play('bigBoom', { gain: 0.9 });
+    I.fx.crashZoom(14, 0.3);
+    H.hitstop = Math.max(H.hitstop, 0.12);
+    I.slowFor(0.25, 0.4);
     this.startPunch(1);
     this.go('recover');
-    this.recoverT = 0.6;
+    this.recoverT = 0.8;
+    this.shotT = 0.9;
+  }
+
+  // Вбивает героя в асфальт: воронка, кольцо пыли, куски, стоп-кадр. k — сила (1 — первый удар)
+  grindSmash(at, k) {
+    const I = this.inv, H = I.player, W = this.W;
+    _p.copy(at).setY(W.city.groundHeightAt(at.x, at.z, at.y + 1));
+    W.effects.crater(_p.clone(), 6 + 3 * k);
+    W.effects.shockwave(_p.clone(), { type: 'ring', radius: 28 + 12 * k, life: 0.7, opacity: 0.7 });
+    W.dust.burst(_p, Math.round(18 + 12 * k), { size: [5, 14], speed: 30, life: [1.2, 3], flat: true });
+    W.debris.explode(_p.clone(), Math.round(4 + 2 * k), 30);
+    W.impact?.(_p.clone(), 14, 30 * k);
+    I.fx.play('bigBoom', { gain: 0.7 + 0.3 * k });
+    I.fx.crashZoom(10, 0.25);
+    I.hurtHero(Math.round(8 * k), null, false, 0);
+    H.hitstop = Math.max(H.hitstop, 0.09 * k);
+    reelHit(H.reel, k, 0);
   }
 
   // От третьего лица за его спиной: низко над бороздой, впереди — герой под его рукой и улица

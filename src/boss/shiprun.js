@@ -11,10 +11,11 @@ import { clamp, smoothstep, lerp } from '../utils.js';
 //  снова снаружи, монтаж на скорости: у борта, за спиной, сверху, снизу, длинным объективом из города, сбоку на лету;
 //  на каждом пробитии время на миг проседает и рывком возвращается;
 //  последний пролёт вдоль всего корабля от носа к корме, в замедлении на выходе;
-//  общий план издалека сбоку: корабль целиком, и герой синей молнией на огромной скорости прошивает его насквозь;
+//  общий план издалека сбоку: корабль целиком, а герой синей молнией на огромной скорости раз за разом прошивает его
+//  сверху и снизу, зигзагом от кормы к носу, и последним пролётом рвёт вдоль всей длины;
 //  и герой зависает лицом к нам, а за ним взрывается и падает корабль.
 // Корабль рвёт на куски: на пролётах отлетают лезвия и кольцо, вдоль следа идут цепочки взрывов.
-// Подсказок нет, пропуска нет: сцена ~16 с.
+// Подсказок нет, пропуска нет: сцена ~25 с.
 
 const UP = new THREE.Vector3(0, 1, 0);
 const PASSES = 30;
@@ -29,9 +30,9 @@ const ANGLES = ['hull', 'chase', 'top', 'under', 'tele', 'side'];
 const POSE_T = 1.7;             // с: герой зависает, за ним рушится корабль
 const FINAL_T = 1.9;            // с: пролёт вдоль корпуса
 const OUT = 360;                // м: на сколько выходит за борт между пролётами
-// Таран издалека: время сцены до пролёта, сам пролёт, после — корабль рвёт по всей длине
-const WIDE_IN = 0.55, WIDE_RUN = 0.32, WIDE_T = 2.3;
-const WIDE_A = new THREE.Vector3(0, 60, 3600), WIDE_B = new THREE.Vector3(0, -40, -2300);   // откуда и куда, в осях корабля
+// Таран издалека: пауза после склейки, скорость молнии (м/с), точек зигзага, сколько держится кадр после последнего пролёта
+const WIDE_IN = 0.3, WIDE_V = 7000, WIDE_N = 10, WIDE_HOLD = 1.3;
+const WIDE_LAST = [new THREE.Vector3(0, 60, 1500), new THREE.Vector3(0, -20, -1800)];   // последний пролёт вдоль корпуса, в осях корабля
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _l = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 
@@ -437,48 +438,87 @@ export class ShipRun {
     if (f >= FINAL_T) this.startWide();
   }
 
-  // ---- склейка: общий план сбоку издалека. Корабль висит целиком, горит; герой уже далеко впереди носа
+  // ---- склейка: общий план сбоку издалека. Корабль висит целиком, горит; герой за кормой, откуда вылетел
   startWide() {
     const I = this.inv, c = this.c, sh = this.shot;
-    c.wide = { t: 0, run: false, out: false };
-    c.prevL.copy(WIDE_A);
-    c.inside = false;
+    // Путь молнии в осях корабля: зигзаг сверху вниз и снизу вверх сквозь корпус от кормы к носу,
+    // разворот перед носом и последний пролёт вдоль всего корабля. Каждое колено пробивает корпус
+    const pts = [c.prevL.clone()];
+    for (let i = 0; i < WIDE_N; i++) {
+      const s = i % 2 ? -1 : 1;
+      pts.push(new THREE.Vector3((Math.random() - 0.5) * 60, s * (300 + Math.random() * 120), lerp(-650, 540, i / (WIDE_N - 1))));
+    }
+    pts.push(...WIDE_LAST.map((v) => v.clone()));
+    const len = [0];
+    for (let i = 1; i < pts.length; i++) len.push(len[i - 1] + pts[i].distanceTo(pts[i - 1]));
+    c.wide = { t: 0, pts, len, last: len[len.length - 2], run: false, done: false, out: false, outT: 0, chainT: 0, boomN: 0 };
+    c.inside = !!I.ship.partAt(pts[0].x, pts[0].y, pts[0].z);
+    c.rate = 1;
+    c.rampT = 0;
     c.slow = 1;
     I.timeScale = 1;
     this.streak.clear();
+    // Весь узор пробитий висит в небе дольше обычного шлейфа
+    this.streak.life = 2.6;
     sh.roll = 0;
     sh.eyes = false;
     I.theme.duck(0.6);
     I.fx.play('preHit', { gain: 1, rate: 0.6 });
   }
 
+  // Точка пути молнии по пройденной длине s
+  widePoint(s, out) {
+    const { pts, len } = this.c.wide;
+    let i = 1;
+    while (i < len.length - 1 && len[i] < s) i++;
+    return out.lerpVectors(pts[i - 1], pts[i], clamp((s - len[i - 1]) / Math.max(1e-3, len[i] - len[i - 1]), 0, 1));
+  }
+
   widePass(rdt) {
     const I = this.inv, W = I.world, S = I.ship, c = this.c, sh = this.shot, M = S.group.matrixWorld, F = c.wide;
-    // Внутри корпуса время сцены вязнет: пролёт сквозь корабль длится не миг, а несколько кадров
-    const inHull = F.run && !F.out;
-    c.slow = inHull ? 0.3 : F.out ? lerp(0.45, 1, smoothstep(0.2, 1.4, F.t - F.outT)) : 1;
-    I.timeScale = c.slow;
-    F.t += rdt * c.slow;
-    const k = clamp((F.t - WIDE_IN) / WIDE_RUN, 0, 1);
-    const local = _l.lerpVectors(WIDE_A, WIDE_B, k).clone();
-    if (!F.run && k > 0) {
+    // Свои часы: на каждом пробитии время на миг проседает (rampT ставит blast), в последнем пролёте внутри корпуса — вязнет
+    const lastIn = Math.max(0, F.t - WIDE_IN) * WIDE_V > F.last && !F.out && c.inside;
+    c.rampT -= rdt;
+    const want = lastIn ? 0.3 : F.out ? lerp(0.45, 1, smoothstep(0.2, 1.2, F.t - F.outT)) : c.rampT > 0 ? 0.22 : 1;
+    c.rate += (want - c.rate) * (1 - Math.exp(-(want < c.rate ? 40 : 9) * rdt));
+    c.slow = c.rate;
+    I.timeScale = c.rate;
+    F.t += rdt * c.rate;
+    const s = Math.max(0, F.t - WIDE_IN) * WIDE_V;
+    const local = this.widePoint(s, _l).clone();
+    if (!F.run && s > 0) {
       F.run = true;
       I.fx.play('sonicBoom', { gain: 1.4, rate: 0.6 });
       I.fx.play('rush', { gain: 1.2 });
     }
     // Шлейф — только пока он летит: на месте точки шлейфа собрались бы в одну, и весь след пропал бы
     let hc;
-    if (k > 0 && !F.done) {
-      hc = this.moveTo(local, 8).clone();
-      if (k >= 1) F.done = true;
+    if (s > 0 && !F.done) {
+      hc = this.moveTo(local, 4).clone();
+      if (s >= F.len[F.len.length - 1]) F.done = true;
     } else {
       hc = _c.copy(local).applyMatrix4(M).clone();
       I.player.pos.copy(hc).sub(UP);
       c.prevL.copy(local);
     }
     // Камера далеко: полосы скорости на весь экран (их рисуют по скорости героя) закрыли бы корабль
-    this.inv.player.vel.clampLength(0, 50);
-    if (F.run && !F.out && local.z < -640) {
+    I.player.vel.clampLength(0, 50);
+    // Свист на каждом колене зигзага
+    c.boomT -= rdt * c.rate;
+    if (F.run && !F.done && c.boomT <= 0) { c.boomT = 0.16; I.fx.play('flyby', { gain: 1, rate: 0.8 + Math.random() * 0.4 }); }
+    // Последний пролёт: внутри корпуса за ним рвётся всё подряд
+    if (lastIn) {
+      F.chainT -= rdt;
+      if (F.chainT <= 0) {
+        F.chainT = 0.06;
+        _a.copy(local).add(_b.set((Math.random() - 0.5) * 70, (Math.random() - 0.5) * 26, 0)).applyMatrix4(M);
+        W.fire.explosion(_a, 3);
+        W.effects.shockwave(_a.clone(), { type: 'sphere', radius: 60, life: 0.6, opacity: 0.5, color: 0xffa060 });
+        S.chunks(_a, UP, 5);
+        if (++F.boomN % 3 === 0) I.fx.play('shipBlast', { gain: 2, rate: 0.9 + Math.random() * 0.2 });
+      }
+    }
+    if (s > F.last && !F.out && local.z < -640) {
       F.out = true;
       F.outT = F.t;
       // Прошил от носа до кормы: корпус лопается волной вслед за ним, и всё небо гремит
@@ -507,13 +547,13 @@ export class ShipRun {
       W.audio?.duckMusic(0.6, 0.4);
       I.fx.crashZoom(6, 0.6);
     }
-    // Камера далеко сбоку, чуть ниже корабля: он во весь кадр, молния проходит его слева направо
-    sh.pos.set(2700, -260, 500).applyMatrix4(M);
-    _a.set(0, -30, 200).applyMatrix4(M);
+    // Камера далеко сбоку, чуть ниже корабля: он во весь кадр, молния мечется по нему от кормы к носу
+    sh.pos.set(2300, -150, -60).applyMatrix4(M);
+    _a.set(0, 0, -60).applyMatrix4(M);
     if (F.t < 0.05) sh.look.copy(_a);
     sh.look.lerp(_a, 1 - Math.exp(-4 * rdt));
-    sh.fov = lerp(42, 36, smoothstep(WIDE_IN, WIDE_T, F.t));
-    if (F.t >= WIDE_T) {
+    sh.fov = lerp(44, 38, smoothstep(WIDE_IN, WIDE_IN + 2.6, F.t));
+    if (F.out && F.t - F.outT >= WIDE_HOLD) {
       // Герой уже далеко за кормой: гасит ход и разворачивается к нам, за ним падает корабль
       c.prevL.copy(local);
       this.startPose();
@@ -524,6 +564,7 @@ export class ShipRun {
   startPose() {
     const I = this.inv, P = I.player, S = I.ship, c = this.c, W = I.world;
     c.pose = { t: 0, v: 220, dir: c.dir.clone() };
+    this.streak.life = 1.6;
     c.slow = 0.4;
     I.timeScale = 0.4;
     P.blow = null;
@@ -587,6 +628,7 @@ export class ShipRun {
     P.vel.copy(c.dir).multiplyScalar(c.pose ? 0 : 220);
     this.shot.roll = 0;
     this.shot.eyes = false;
+    this.streak.life = 1.6;
     I.timeScale = 1;
     if (I.camRig.shot === this.shot) I.camRig.shot = null;
     I.setCine(false);
@@ -605,5 +647,6 @@ export class ShipRun {
     }
     this.shot.eyes = false;
     this.streak.clear();
+    this.streak.life = 1.6;
   }
 }

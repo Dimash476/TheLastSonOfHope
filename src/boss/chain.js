@@ -33,6 +33,7 @@ const FILM_KICK = 4;           // во столько раз дальше обы
 const FILM_TOP = 3200;         // м/с: но не быстрее: удар вверх иначе уносит её за километр, и в кадре она точкой
 const FILM_LUNGE = 1.35;       // в последний миг герой бросается вперёд быстрее, чем летел, и уходит от камеры
 const FILM_HOLD = 0.25;        // с: столько цель успевает отлететь, прежде чем герой пойдёт за ней
+const FILM_BACK = 0.25;        // с: за столько после удара рука опускается и корпус ложится по ходу полёта — позы он не держит
 const FILM_GAP = 340;          // м: нажатие ждёт, пока она отлетит хотя бы так далеко: подлёт долгий, как на видео
 const FILM_WAIT = 1.0;         // с: но после удара не дольше этого
 const FILM_CRUISE = 280;       // м/с: так герой летит за ней между ударами: не тормозит, а она всё равно уходит
@@ -43,6 +44,7 @@ const FILM_LEAN = 1.0;         // наклон корпуса в ударе: г�
 const FILM_COIL_LEAN = 0.6;    // на замахе корпус круче, грудь отвёрнута от цели; в рывке ложится в удар
 const FILM_SIDE = 1.05;        // рад: насколько камера на замахе выходит вбок из-за спины героя: видно лицо и цель впереди
 const FILM_SWING = 0.45;       // с: быстрее камера с одной стороны на другую не переходит
+const FILM_SWAP = 1.3;         // с: за столько после удара камера проходит за спиной героя на сторону следующей руки — плавно, не рывком
 const FILM_DIST = 2.0;         // м: от камеры до героя
 // Удары серии на чистой ЛКМ. Последний — сверху или снизу, смотря куда смотрит герой
 const KINDS = ['straight', 'hook', 'straight', 'back', 'shoulder'];
@@ -107,6 +109,10 @@ export class Chain {
     this.filmRig = false;  // камера за плечом героя
     this.tele = false;     // камера на пути цели
     this.followV = 0;      // м/с: ход героя за целью между ударами одним кадром
+    this.swingFrom = 0;    // угол камеры в миг удара: оттуда она сразу уходит на сторону следующей руки
+    this.swingTo = 0;
+    this.swingP = 0;       // сколько прохода пройдено (0..1); он идёт и в окне, и на следующем подлёте
+    this.swingOn = false;
     this.driven = (dt) => this.chase(dt);
   }
 
@@ -418,8 +424,8 @@ export class Chain {
     // Рука засчитывается, только когда удар виден (commitSide): оборванный на подлёте не сбивает очередь
     if (this.kind === 'hook' && K.x) this.side = K.x > 0 ? -1 : 1;
     else this.side = P.punchSide === 'R' ? -1 : 1;
-    // Прямой по десантнику: вторая рука на замахе в защите (model.js, guarded)
-    const pose = this.film ? 'film' : !this.big && this.kind === 'straight' ? 'guarded' : this.kind;
+    // Прямой по десантнику: вторая рука на замахе в защите (model.js, guarded). Одним кадром ноги не работают — как в полёте (filmFly)
+    const pose = this.film ? 'filmFly' : !this.big && this.kind === 'straight' ? 'guarded' : this.kind;
     P.blow = { side: this.side > 0 ? 'R' : 'L', f: 0, k: 0, pitch: 0, kind: pose };
     this.hitDir.copy(this.pickDir(kin));
     // Боковой и с разворота заходят сбоку: цель уходит от кулака, а не мимо него
@@ -605,6 +611,14 @@ export class Chain {
   follow(rdt) {
     const I = this.inv, P = I.player, kin = this.kin, input = I.input;
     if (!I.isTarget(kin) || (input && (input.moveX || input.moveY || input.boost || input.moveZ < 0))) { P.driven = null; return; }
+    // Сразу после удара кулак доходит навылет и рука опускается, корпус ложится по ходу полёта: в позе удара он не застывает
+    const b = P.blow;
+    if (b) {
+      P.poseQ = null;
+      b.f = Math.min(3, Math.max(b.f, 2) + rdt / FILM_BACK);
+      b.k = Math.min(b.k, 1 - smoothstep(2.2, 3, b.f));
+      if (b.f >= 3) P.blow = null;
+    }
     const c = _s.copy(P.pos).addScaledVector(UP, 1);
     _f.subVectors(kin.c, c);
     const gap = _f.length();
@@ -867,6 +881,10 @@ export class Chain {
     if (this.film) {
       this.followV = P.vel.length();
       P.driven = this.driven;
+      this.swingFrom = this.filmA;
+      this.swingTo = -this.side * FILM_SIDE;
+      this.swingP = 0;
+      this.swingOn = true;
     }
   }
 
@@ -951,8 +969,15 @@ export class Chain {
       this.filmFrom = this.side * 0.15;
       this.camT = Math.random() * 6;
       this.camD.subVectors(kin.c, I.heroC).normalize();
+      this.swingOn = false;
     }
     this.filmTo = this.side * FILM_SIDE;
+    // Проход после удара шёл не на эту сторону: начинается заново отсюда
+    if (this.swingOn && Math.abs(this.swingTo - this.filmTo) > 1e-3) {
+      this.swingFrom = this.filmA;
+      this.swingTo = this.filmTo;
+      this.swingP = 0;
+    }
     this.filmA = this.filmFrom;
     this.camPull = 0;
     this.filmRig = true;
@@ -973,14 +998,21 @@ export class Chain {
     if (R.lengthSq() < 0.01) R.set(1, 0, 0);
     R.normalize();
     _o.crossVectors(R, D);
-    if (this.state === 'chase' && this.phase !== 'push') {
+    if (this.state === 'chase' && this.phase !== 'push' && this.swingOn) {
+      // Подлёт начался, а камера ещё в пути после удара: идёт дальше тем же ходом.
+      // К середине замаха она на месте — не успевает, только тогда чуть прибавляет
+      const rest = this.left - FILM_DRIVE - FILM_COIL * 0.5;
+      this.swingP = Math.min(1, this.swingP + rdt * Math.max(1 / FILM_SWAP, (1 - this.swingP) / Math.max(rest, 0.05)));
+      this.filmA = lerp(this.swingFrom, this.swingTo, smoothstep(0, 1, this.swingP));
+    } else if (this.state === 'chase' && this.phase !== 'push') {
       // На свою сторону камера выходит к началу замаха и дальше держится. Цель летит навстречу и замах короче —
       // камера всё равно на месте, пока кулак заведён
       const k = Math.max(clamp((this.all - this.left) / Math.max(FILM_SWING, this.all - FILM_COIL - FILM_DRIVE), 0, 1), clamp(P.blow?.f || 0, 0, 1));
       this.filmA = lerp(this.filmFrom, this.filmTo, k * k * (3 - 2 * k));
     } else if (this.state === 'window') {
-      // Цель уносит: камера отстаёт за спину героя, он летит следом
-      this.filmA *= Math.exp(-2.2 * rdt);
+      // Цель уносит, он летит следом. Следующий удар — другой рукой: камера сразу, но не спеша проходит за спиной героя на её сторону
+      this.swingP = Math.min(1, this.swingP + rdt / FILM_SWAP);
+      this.filmA = lerp(this.swingFrom, this.swingTo, smoothstep(0, 1, this.swingP));
     }
     // Рывок уносит героя от камеры, потом она его догоняет
     if (this.phase !== 'drive') this.camPull *= Math.exp(-5 * rdt);

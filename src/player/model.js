@@ -308,6 +308,14 @@ const BLOW_KINDS = {
     },
   }),
 };
+// Чистая ЛКМ по генералу: корпус и руки как в film, а ноги как в полёте — прямые, вместе, носки вытянуты, как на видео автора.
+// Толчок бедром от ударов с земли отводил назад то одну, то другую ногу (автор, 21 декабря). Комбо («Шквал», «Юпитер») бьют film, как раньше
+const FLY_LEGS = legsOf(POSE.fly);
+BLOW_KINDS.filmFly = {
+  coil: { ...BLOW_KINDS.film.coil, ...FLY_LEGS },
+  drive: { ...BLOW_KINDS.film.drive, ...FLY_LEGS },
+  through: { ...BLOW_KINDS.film.through, ...FLY_LEGS },
+};
 const BLOW = {};
 for (const kind in BLOW_KINDS) {
   const set = BLOW_KINDS[kind];
@@ -683,8 +691,8 @@ export class HeroModel {
       sk.scene.traverse((o) => { if (o.isMesh) o.visible = true; });
       this.skinned = sk;
       // Как на снимках: широкий от плеч (ложится на дельты), тяжёлый, почти прямыми крупными складками,
-      // подол над щиколотками; бархат — свет скользит по складкам
-      this.cape = new Cape(this.group, { shoulder: 1.18, flare: 3.2, open: 0.75, pleats: 5, hem: -0.25, roughness: 0.6, sheen: 1, sheenRoughness: 0.32 });
+      // длина как до кроя по фото — подол на 0,3 м ниже щиколоток (автор: над щиколотками «короткий»); бархат — свет скользит по складкам
+      this.cape = new Cape(this.group, { shoulder: 1.18, flare: 3.2, open: 0.75, pleats: 5, hem: 0.3, roughness: 0.6, sheen: 1, sheenRoughness: 0.32 });
       this.setSkin(this.skin);
       this.readyRes(true);
     }).catch((e) => {
