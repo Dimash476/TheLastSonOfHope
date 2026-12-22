@@ -568,13 +568,15 @@ export class Warship {
     this.heroRam = false;
   }
 
-  // Куски обшивки: улетают вместе с ударом
+  // Куски обшивки: улетают вместе с ударом. Листы лёгкие: падают на город, но домов не рушат —
+  // иначе тысячи кусков с высоты 800 м валили бы под кораблём десятки домов, и игра после тарана тормозила
   chunks(p, dir, n) {
     const D = this.inv.world.debris;
     for (let i = 0; i < n; i++) {
       const sp = 20 + Math.random() * 60;
-      D.spawn(p.x, p.y, p.z, 1 + Math.random() * 3, 0.4 + Math.random(), 1 + Math.random() * 3,
+      const k = D.spawn(p.x, p.y, p.z, 1 + Math.random() * 3, 0.4 + Math.random(), 1 + Math.random() * 3,
         dir.x * sp + (Math.random() - 0.5) * 40, dir.y * sp + (Math.random() - 0.5) * 40, dir.z * sp + (Math.random() - 0.5) * 40, 0x2e3038, 0);
+      D.soft[k] = 1;
     }
   }
 

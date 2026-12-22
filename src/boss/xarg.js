@@ -34,8 +34,8 @@ const RAM_FRONT = 0.8;      // рад: откуда камера смотрит 
 const RAM_WINDUP = 0.32;     // с: в конце проноса он тормозит и замахивается героем, как для броска
 // По земле: рука на горле, герой спиной по асфальту, асфальт рвётся бороздой. Вдавить (slam, с), протащить (drag, с;
 // разгон v0 → v1 м/с с ускорением acc, разлом каждые step м, на большой скорости реже), раз в bounce с оторвать
-// от земли на hop с и вбить снова, в конце поднять за горло (lift, с) и ударить: герой улетает на punch м/с
-const GRIND = { slam: 0.22, drag: 4.2, v0: 150, v1: 320, acc: 170, step: 3.5, bounce: 1.1, hop: 0.28, lift: 0.42, punch: 950, cd: [35, 50], first: 22, high: 120 };
+// от земли на hop с и hopH м и вбить снова с силой smash, в конце поднять за горло (lift, с) и ударить: герой улетает на punch м/с
+const GRIND = { slam: 0.16, drag: 2.8, v0: 210, v1: 390, acc: 330, step: 3.5, bounce: 0.6, hop: 0.22, hopH: 4.5, smash: 0.9, lift: 0.3, punch: 1100, cd: [35, 50], first: 22, high: 120 };
 const ATTACKS = ['chain', 'shoulder', 'grab', 'carry', 'combo', 'heavy', 'dive', 'hurl', 'laser', 'tackle'];
 // Удары его серии по порядку. Последний всегда сверху: в землю
 const KINDS = ['hook', 'straight', 'back'];
@@ -1183,11 +1183,11 @@ export class Xarg extends Kin {
       P.addScaledVector(D, this.grindV * dt);
       // Раз в bounce с отрывает от асфальта и вбивает снова
       this.grindB -= dt;
-      const hop = this.grindB < GRIND.hop ? Math.sin(Math.PI * clamp(1 - this.grindB / GRIND.hop, 0, 1)) * 3 : 0;
+      const hop = this.grindB < GRIND.hop ? Math.sin(Math.PI * clamp(1 - this.grindB / GRIND.hop, 0, 1)) * GRIND.hopH : 0;
       P.y = city.groundHeightAt(P.x, P.z, P.y + 2) + 0.35 + hop;
       if (this.grindB <= 0) {
         this.grindB = GRIND.bounce;
-        this.grindSmash(P, 0.7);
+        this.grindSmash(P, GRIND.smash);
       }
       // Асфальт рвётся бороздой: разлом, пыль, куски, искры назад. На большой скорости разломы реже, но идут сплошь
       if (hop < 0.5) this.grindD += this.grindV * dt;

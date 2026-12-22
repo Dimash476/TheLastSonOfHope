@@ -85,6 +85,7 @@ export class Debris {
     this.rest = new Float32Array(N);
     this.floorY = new Float32Array(N);
     this.thrown = new Uint8Array(N);     // брошен игроком — бьёт здания сильнее
+    this.soft = new Uint8Array(N);       // лёгкий лист (обшивка корабля): падает и отскакивает, но домов не ломает
     this.state = new Uint8Array(N);
     this.next = 0;
     this.high = 0;
@@ -125,6 +126,7 @@ export class Debris {
     this.delay[i] = delay;
     this.rest[i] = 0;
     this.thrown[i] = 0;
+    this.soft[i] = 0;
     this.state[i] = S_FLY;
 
     if (this.glass) this._c.copy(color).multiplyScalar(0.9 + Math.random() * 0.2);
@@ -231,6 +233,23 @@ export class Debris {
     }
   }
 
+  // Лежит на другом лежащем куске (куча обломков)
+  onPiece(i) {
+    const i3 = i * 3, P = this.pos;
+    const x = P[i3], y = P[i3 + 1], z = P[i3 + 2], ri = this.rad[i];
+    const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (let j = this.head[hashCell(cx + a, cz + b)]; j >= 0; j = this.link[j]) {
+        if (j === i || this.state[j] !== S_REST) continue;
+        const j3 = j * 3, rr = ri + this.rad[j] + 0.3, dy = y - P[j3 + 1];
+        if (dy <= 0 || dy > rr) continue;
+        const dx = x - P[j3], dz = z - P[j3 + 2];
+        if (dx * dx + dz * dz < rr * rr) return true;
+      }
+    }
+    return false;
+  }
+
   // Возвращает true, если кусок опирается на что-то снизу
   collidePieces(i) {
     const i3 = i * 3, P = this.pos, V = this.vel;
@@ -300,7 +319,7 @@ export class Debris {
     }
     // Тяжёлый быстрый кусок повреждает здание
     const mass = this.size[i3] * this.size[i3 + 1] * this.size[i3 + 2];
-    if (speed > 35 && (mass > 3 || this.thrown[i])) {
+    if (speed > 35 && (mass > 3 || this.thrown[i]) && !this.soft[i]) {
       const dir = new THREE.Vector3(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]).normalize();
       const dmg = Math.min(400, speed * Math.cbrt(mass) * (this.thrown[i] ? 3 : 0.6));
       city.damage(s, dmg, this._p.clone(), dir, Math.min(40, speed * 0.3));
@@ -361,10 +380,11 @@ export class Debris {
       } else if (st === S_REST) {
         this.rest[i] += dt;
         if (this.rest[i] > DEBRIS.lifetime) this.state[i] = S_SINK;
-        // Опора исчезла (например, рухнула крыша) — снова падаем
+        // Опора исчезла (например, рухнула крыша) — снова падаем. Кусок в куче лежит на других — его не будим:
+        // иначе куча осыпается без конца, куски не доживают до исчезновения и пул забит летящими обломками
         else if ((i + Math.floor(this.rest[i] * 4)) % 30 === 0) {
           const below = this._p.set(this.pos[i3], this.pos[i3 + 1] - this.rad[i] - 0.5, this.pos[i3 + 2]);
-          if (this.pos[i3 + 1] - this.rad[i] > groundHeight(below.x, below.z) + 1 && !this.city?.segAt(below)) this.wake(i);
+          if (this.pos[i3 + 1] - this.rad[i] > groundHeight(below.x, below.z) + 1 && !this.city?.segAt(below) && !this.onPiece(i)) this.wake(i);
         }
       } else if (st === S_SINK) {
         // Медленно уходит под землю и исчезает
