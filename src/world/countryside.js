@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from '../utils.js';
-import { PLANE_HALF, plainK, sampleTerrain, forestMask } from './layout.js';
+import { CORE_PLANE, plainK, sampleTerrain, forestMask } from './layout.js';
 
 // За городом: стада коров и лошадей на лугах, красные амбары у полей, орлы над горами.
 
@@ -26,7 +26,7 @@ export class Countryside {
     const animals = [];
     let herds = 0;
     for (let k = 0; k < 600 && herds < 16; k++) {
-      const a = rnd() * 6.28, r = PLANE_HALF + 800 + rnd() * 8000;
+      const a = rnd() * 6.28, r = CORE_PLANE + 800 + rnd() * 8000;
       const cx = Math.cos(a) * r, cz = Math.sin(a) * r;
       if (!goodMeadow(cx, cz)) continue;
       herds++;

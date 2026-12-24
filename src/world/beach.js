@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY, WORLD } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { BEACH, beachHeight, beachShift, PIER } from './layout.js';
+import { BEACH, beachHeight, beachShift, PIER, FLORIDA, EAST, HALF } from './layout.js';
 
 // Городской пляж: песок со спуском в море, набегающая пена, набережная с пальмами
 // и скамейками, зонты, шежлонги, полотенца с загорающими, вышки спасателей,
@@ -145,10 +145,11 @@ export class Beach {
     const G = makeBeachGeometries();
     const groups = {};
     const add = (type, x, z, rot, color = 0xffffff, scale = 1, y = null) => {
+      const tall = type === 'tallpalm' || type === 'cityPalm';
       // Под пирсом и рядом с ним песок свободен
-      if (type !== 'tallpalm' && Math.abs(z - PIER.z) < PIER.w / 2 + 4 && x < BEACH.x0 + PIER.len) return null;
+      if (!tall && Math.abs(z - PIER.z) < PIER.w / 2 + 4 && x < BEACH.x0 + PIER.len) return null;
       // У сузившихся концов пляжа вещи не ставим в воду
-      if (type !== 'tallpalm' && type !== 'bench' && beachHeight(x, z) < WORLD.waterLevel + 0.3) return null;
+      if (!tall && type !== 'bench' && beachHeight(x, z) < WORLD.waterLevel + 0.3) return null;
       const it = { type, x, z, y: y ?? beachHeight(x, z), rot, color, scale, alive: true };
       (groups[type] = groups[type] || []).push(it);
       this.items.push(it);
@@ -190,6 +191,18 @@ export class Beach {
     // Парочки сидят у воды, лицом к морю (и закату)
     for (let i = 0; i < 46; i++) add('couple', x0 + 78 + rnd() * 40, z0 + rnd() * (z1 - z0), Math.PI / 2 + (rnd() - 0.5) * 0.5, 0xffffff, 0.95 + rnd() * 0.1);
     add('volley', x0 + 50, (z0 + z1) / 2, 0);
+    // Флорида: королевские пальмы вдоль Оушен-драйв (улица у пляжа; южнее пляжа — и со стороны моря)
+    // и по обе стороны Коллинз-авеню (через три квартала от моря). Перекрёстки свободны
+    G.cityPalm = G.tallpalm;
+    const cross = (z) => { const m = ((z + HALF) % CITY.block + CITY.block) % CITY.block; return m < 16 || m > CITY.block - 16; };
+    const row = (x, from, to) => {
+      for (let z = from; z < to; z += 14 + rnd() * 5) if (!cross(z)) add('cityPalm', x + (rnd() - 0.5) * 0.6, z, rnd() * 6.28, 0xffffff, 0.8 + rnd() * 0.35, 0);
+    };
+    const ocean = EAST - CITY.block, collins = EAST - 4 * CITY.block, side = CITY.road / 2 + CITY.sidewalk * 0.5;
+    row(ocean - side, FLORIDA.z0, FLORIDA.z1);
+    row(ocean + side, BEACH.maxZ + 20, FLORIDA.z1);
+    row(collins - side, FLORIDA.z0, FLORIDA.z1);
+    row(collins + side, FLORIDA.z0, FLORIDA.z1);
 
     // Инстанс-сетки
     this.meshes = [];

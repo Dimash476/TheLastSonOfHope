@@ -10,7 +10,14 @@ export const BLOCK = {
   BIGPARK: 5, INDUSTRIAL: 6, PORT: 7, STADIUM: 8, BEACH: 9, MEGA: 10,
 };
 
-export const HALF = CITY.grid * CITY.block * 0.5;          // 9600 м — край сетки
+export const HALF = CITY.grid * CITY.block * 0.5;          // 12 000 м — край сетки
+// Прежняя сетка 192×192 (9,6 км в каждую сторону, до 24 декабря). Город вырос на север и юг новыми рядами
+// кварталов, а внутри прежней сетки всё стоит как стояло: те же кварталы, дома и случайность (FRESH ниже).
+// Западнее и восточнее прежней сетки город не растёт: там горы с Великаном и море
+export const CORE_GRID = 192;
+export const CORE_OFF = (CITY.grid - CORE_GRID) / 2;       // новых рядов с каждой стороны
+export const CORE_HALF = CORE_GRID * CITY.block * 0.5;     // 9600 м
+export const CORE_PLANE = CORE_HALF + 250;                  // прежний край городской земли: по нему берег и набережная
 // Восточный край города — набережная (прежний край сетки 8,8 км): за ней море, пляж, пирс, остров.
 // Город растёт на запад, север и юг; на восток сетка уходит в море и там пустая
 export const EAST = 4400;
@@ -46,9 +53,25 @@ export const DISTRICTS = {
   century: { x: -2850, z: 5250, r: 600, h: 260, style: 'future' },
 };
 const STYLED = Object.values(DISTRICTS).filter((D) => D.style);
+// Кварталы расширения (24 декабря): 1 — новый квартал (раньше там была природа или его не было в сетке),
+// 2 — был пригородом, стал плотным городом. Город строит их после прежних и своим потоком случайности,
+// районы расширения (EXT_TALL) влияют только на них — прежние кварталы не меняются ни на дом
+export const FRESH = new Uint8Array(CITY.grid * CITY.grid);
+const freshAt = (x, z) => {
+  const i = Math.floor((x + HALF) / CITY.block), j = Math.floor((z + HALF) / CITY.block);
+  return i >= 0 && j >= 0 && i < CITY.grid && j < CITY.grid && FRESH[j * CITY.grid + i] > 0;
+};
+// Районы башен расширения: «Норд» — стекло над северными озёрами, «Нортгейт» — камень и уступы,
+// «Бэйвью» — стекло у моря на юге, за «Атласом»
+export const EXT_TALL = [
+  { x: 900, z: -7800, r: 700, h: 420, style: 'future' },
+  { x: -2300, z: -7100, r: 550, h: 320, style: 'deco' },
+  { x: 1500, z: 9000, r: 650, h: 380, style: 'future' },
+];
 // Стиль застройки: у районов-кластеров свой; центр — наполовину нью-йоркский; юг у моря — Калифорния
 export function styleAt(x, z) {
   const d = DISTRICTS;
+  if (freshAt(x, z)) for (const D of EXT_TALL) if (Math.hypot(x - D.x, z - D.z) < D.r * 1.15) return D.style;
   for (const D of STYLED) if (Math.hypot(x - D.x, z - D.z) < D.r * 1.15) return D.style;
   if (Math.hypot(x - d.newcity.x, z - d.newcity.z) < d.newcity.r * 1.2) return 'future';
   if (Math.hypot(x - d.downtown.x, z - d.downtown.z) < d.downtown.r * 1.6 || Math.hypot(x - d.midtown.x, z - d.midtown.z) < d.midtown.r * 1.4) return 'deco';
@@ -112,13 +135,29 @@ const inTallDistrict = (x, z) => inNewCity(x, z) || STYLED.some((D) => inCircle(
 // Город не квадрат: неровный контур с выступами и заливами зелени (0 — центр, 1 — край застройки).
 // Шум по углу берётся на окружности — без шва
 export const URBAN_K = 0.68;   // ближе — плотный город, дальше — пригород
-export function cityShape(x, z) {
-  const a = Math.atan2(z, x), ca = Math.cos(a), sa = Math.sin(a);
+// zr — z, по которой берётся радиус (у вытянутой формы — сжатая), tall — районы, вокруг которых город разрастается
+function shapeCore(x, z, zr, tall) {
+  const a = Math.atan2(zr, x), ca = Math.cos(a), sa = Math.sin(a);
   const R = 8300 + (fbm(ca * 1.4 + 5.3, sa * 1.4 - 2.1, 3) - 0.5) * 4200 + (fbm(ca * 4.1 - 1.7, sa * 4.1 + 8.8, 2) - 0.5) * 1500;
   // Вокруг районов-кластеров город разрастается сам: башни не стоят островом среди полей
   let pull = 0;
-  for (const D of STYLED) pull = Math.max(pull, Math.exp(-((Math.hypot(x - D.x, z - D.z) / (D.r * 2.4)) ** 2)));
-  return Math.hypot(x, z) / R + (fbm(x * 0.0006 + 2.2, z * 0.0006 - 6.4, 3) - 0.5) * 0.22 - pull * 0.45;
+  for (const D of tall) pull = Math.max(pull, Math.exp(-((Math.hypot(x - D.x, z - D.z) / (D.r * 2.4)) ** 2)));
+  return Math.hypot(x, zr) / R + (fbm(x * 0.0006 + 2.2, z * 0.0006 - 6.4, 3) - 0.5) * 0.22 - pull * 0.45;
+}
+// Форма до расширения: по ней стоят прежние кварталы
+export const baseShape = (x, z) => shapeCore(x, z, z, STYLED);
+// Расширение (24 декабря): восточнее x ≈ −4 км город вытянут по z в 1 / EXT_SQ раза — на север к озёрам, на юг
+// к городку; западнее (горы, Великан) форма прежняя. Озёра и городок город обходит, у края сетки сходит на нет
+const EXT_SQ = 0.72;
+const EXT_AVOID = [{ x: 2500, z: -10300, r: 1600 }, { x: -4200, z: -10500, r: 1500 }, { x: -3000, z: 11600, r: 1700 }];
+const EXT_PULL = [...STYLED, ...EXT_TALL];
+export function cityShape(x, z) {
+  const base = baseShape(x, z), w = smoothstep(-6500, -4000, x);
+  if (w <= 0) return base;
+  let k = shapeCore(x, z, z * EXT_SQ, EXT_PULL);
+  for (const A of EXT_AVOID) k += 1.4 * Math.exp(-((Math.hypot(x - A.x, z - A.z) / A.r) ** 2));
+  k += smoothstep(CORE_HALF + 1300, HALF - 100, Math.abs(z)) * 1.2;
+  return base + w * Math.min(0, k - base);
 }
 // Зелёные клинья внутри пригородов: рощи и луга без улиц
 const greenWedge = (x, z) => fbm(x * 0.00045 - 9.1, z * 0.00045 + 3.7, 3) > 0.62;
@@ -138,8 +177,10 @@ export function urbanAt(x, z) {
 // ---------------------------------------------------------------- кварталы
 export const blockTypes = (() => {
   const g = CITY.grid, rnd = mulberry32(CITY.seed + 5);
-  const t = new Uint8Array(g * g);
-  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+  const t = new Uint8Array(g * g).fill(BLOCK.EMPTY);
+  // Прежняя сетка — в прежнем порядке, по прежним правилам и с прежней случайностью
+  for (let i0 = 0; i0 < CORE_GRID; i0++) for (let j0 = 0; j0 < CORE_GRID; j0++) {
+    const i = i0 + CORE_OFF, j = j0 + CORE_OFF;
     const cx = -HALF + (i + 0.5) * CITY.block, cz = -HALF + (j + 0.5) * CITY.block;
     let type;
     if (j === CITY.riverRow) type = BLOCK.RIVER;
@@ -148,14 +189,14 @@ export const blockTypes = (() => {
     else if (cx > EAST) type = BLOCK.EMPTY;                                         // за набережной — море
     else if (cx > EAST - 100 && cz > BEACH.minZ && cz < BEACH.maxZ) type = BLOCK.BEACH; // пляж
     else if (cx > EAST - 100 && Math.abs(cz) < EAST) type = BLOCK.PORT;            // последняя колонна у моря
-    else if (cx > EAST - 700 && cz > -(EAST - 300) && cz < 1400) type = BLOCK.INDUSTRIAL; // промзона у порта
+    else if (cx > EAST - 700 && cz > -(EAST - 300) && cz < 1400 && (cz < RIVER_Z || cx > EAST - 400)) type = BLOCK.INDUSTRIAL; // промзона у порта
     else if (inCampus(cx, cz)) type = BLOCK.URBAN;                                  // кампус — сплошь корпуса и дворы
     else if (inSleeper(cx, cz)) type = rnd() < 0.08 ? BLOCK.PARK : BLOCK.URBAN;     // спальный район (и скверы)
     else if (inTallDistrict(cx, cz)) type = BLOCK.URBAN;                            // «новый сити», «Манхэттен», «Футура»
     // Набережные: по обоим берегам реки в центре — полосы скверов вместо застройки
     else if (Math.abs(j - CITY.riverRow) === 1 && Math.abs(cx) < RIVERSIDE_HALF) type = BLOCK.PARK;
     else {
-      const k = cityShape(cx, cz);
+      const k = baseShape(cx, cz);
       if (k > 1) type = BLOCK.EMPTY;                                                 // за городом — природа
       else if (k < URBAN_K) type = Math.hypot(cx, cz) > 260 && rnd() < 0.06 ? BLOCK.PARK : BLOCK.URBAN;
       else if (greenWedge(cx, cz)) type = BLOCK.EMPTY;
@@ -167,6 +208,28 @@ export const blockTypes = (() => {
   // смотрит вверх на него — дома закрывали корабль. Ставится после раздачи, чтобы не сбить случайность
   for (const [x, z] of [[-350, -1050], [-250, -1050], [-350, -950], [-250, -950]]) {
     t[Math.floor((z + HALF) / CITY.block) * g + Math.floor((x + HALF) / CITY.block)] = BLOCK.PARK;
+  }
+  // Расширение: природа (и новые ряды) по вытянутой форме становится городом, пригород в вытянутой части —
+  // плотным городом. Своя случайность: прежние кварталы не сдвигаются
+  const rndExt = mulberry32(CITY.seed + 2412);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    const cx = -HALF + (i + 0.5) * CITY.block, cz = -HALF + (j + 0.5) * CITY.block, n = j * g + i;
+    if (Math.abs(cx) > CORE_HALF || cx > EAST) continue;
+    const old = t[n];
+    if (old !== BLOCK.EMPTY && old !== BLOCK.SUBURB) continue;
+    const tall = EXT_TALL.some((D) => inCircle(cx, cz, D)), k = cityShape(cx, cz);
+    if (old === BLOCK.SUBURB) {
+      if (tall || k < URBAN_K) { t[n] = BLOCK.URBAN; FRESH[n] = 2; }
+      continue;
+    }
+    let type;
+    if (tall) type = BLOCK.URBAN;
+    else if (k > 1) continue;
+    else if (k < URBAN_K) type = rndExt() < 0.06 ? BLOCK.PARK : BLOCK.URBAN;
+    else if (greenWedge(cx, cz)) continue;
+    else type = rndExt() < 0.06 ? BLOCK.PARK : BLOCK.SUBURB;
+    t[n] = type;
+    FRESH[n] = 1;
   }
   return t;
 })();
@@ -181,11 +244,65 @@ export function blockAt(x, z) {
 // Высотность: кластеры небоскрёбов — все районы с высотой h (деловой центр, мидтаун, западный и южный кварталы,
 // «новый сити»). 1 — высота делового центра; в «новом сити» башни выше, там больше 1
 const TALL = Object.values(DISTRICTS).filter((D) => D.h);
-export function skylineAt(x, z) {
+const towerK = (x, z, D) => Math.exp(-((Math.hypot(x - D.x, z - D.z) / D.r) ** 2)) * (D.h / DISTRICTS.downtown.h);
+function skyline0(x, z) {
   let m = 0;
-  for (const D of TALL) m = Math.max(m, Math.exp(-((Math.hypot(x - D.x, z - D.z) / D.r) ** 2)) * (D.h / DISTRICTS.downtown.h));
+  for (const D of TALL) m = Math.max(m, towerK(x, z, D));
   return m;
 }
+export function skylineAt(x, z) {
+  let m = skyline0(x, z);
+  if (freshAt(x, z)) for (const D of EXT_TALL) m = Math.max(m, towerK(x, z, D));
+  return m;
+}
+
+// ---------------------------------------------------------------- район гигантов
+// «Атлас» (23 декабря; контур — по снимку автора): весь южный берег от реки до z ≈ 7500, от x ≈ −2200
+// до моря. Высоты — гроздьями: в сердцевинах гроздей башни за километр, между ними 250–500 м, к краю ниже.
+// Кварталы, дороги и случайность остального города не меняются: city.js строит здесь обычные кварталы
+// вхолостую и ставит гигантов. Старый город, спальный район, стадион и пляж с набережной остаются
+const ATLAS_POLY = [[4600, 480], [3030, 540], [2040, 610], [1140, 750], [320, 940], [-120, 1120], [-580, 1270], [-840, 1410],
+  [-1070, 2070], [-1240, 2610], [-1690, 3270], [-2070, 3900], [-2220, 4440], [-2220, 5210], [-2090, 5880], [-1770, 6400],
+  [-1040, 7070], [-290, 7340], [570, 7270], [1740, 7380], [3130, 7510], [4600, 7560]];
+// Грозди сверхвысоких: прежняя сердцевина у стадиона, юг, восток у Майами, запад у спального района, дальний юг
+const ATLAS_PEAKS = [{ x: 900, z: 2600, r: 1300, k: 1 }, { x: 600, z: 5000, r: 1100, k: 0.95 }, { x: 2600, z: 4000, r: 850, k: 0.85 },
+  { x: -900, z: 4300, r: 800, k: 0.8 }, { x: 2400, z: 6500, r: 800, k: 0.7 }];
+// Флорида (23 декабря): полоса вдоль пляжа и набережной к югу — пастельные отели ар-деко у моря, за ними
+// белые кондо-башни и пальмы. Гиганты начинаются западнее
+export const FLORIDA = { x0: EAST - 800, z0: 1500, z1: 7600 };
+export const inFlorida = (x, z) => x > FLORIDA.x0 && x < EAST + 100 && z > FLORIDA.z0 && z < FLORIDA.z1;
+export const ATLAS = { x: 1100, z: 4000 };   // середина района (для камер и проверок)
+function atlasInside(x, z) {
+  let inside = false, best = Infinity;
+  const P = ATLAS_POLY, n = P.length;
+  for (let a = 0, b = n - 1; a < n; b = a++) {
+    const [xa, za] = P[a], [xb, zb] = P[b];
+    if ((za > z) !== (zb > z) && x < (xb - xa) * (z - za) / (zb - za) + xa) inside = !inside;
+    if (b === n - 1 && a === 0) continue;   // ребро по морю: к берегу башни не стихают — там Флорида
+    const ex = xb - xa, ez = zb - za, t = clamp(((x - xa) * ex + (z - za) * ez) / (ex * ex + ez * ez), 0, 1);
+    best = Math.min(best, Math.hypot(x - xa - ex * t, z - za - ez * t));
+  }
+  return inside ? best : -best;
+}
+// 0 — вне района, внутри — доля высоты (к сердцевинам гроздей растёт до 1)
+export function atlasK(x, z) {
+  if (inFlorida(x, z)) return 0;
+  const din = atlasInside(x, z);
+  if (din <= 0) return 0;
+  const O = DISTRICTS.oldtown, S = DISTRICTS.sleeper;
+  const keep = Math.min(
+    smoothstep(O.r + 60, O.r + 260, Math.hypot(x - O.x, z - O.z)),
+    smoothstep(S.r + 40, S.r + 240, Math.hypot(x - S.x, z - S.z)),
+    // к Флориде башни стихают
+    1 - smoothstep(FLORIDA.x0 - 700, FLORIDA.x0, x) * 0.75 * smoothstep(FLORIDA.z0 - 300, FLORIDA.z0, z),
+  );
+  if (keep <= 0.02) return 0;
+  let peak = 0;
+  for (const P of ATLAS_PEAKS) peak = Math.max(peak, Math.exp(-((Math.hypot(x - P.x, z - P.z) / P.r) ** 2)) * P.k);
+  const ramp = 0.18 + 0.82 * smoothstep(0, 1100, din + (fbm(x * 0.0011 + 4.1, z * 0.0011 - 7.3, 2) - 0.5) * 500);
+  return ramp * (0.28 + 0.72 * peak) * keep;
+}
+export const inAtlas = (x, z) => atlasK(x, z) > 0.02;
 
 // ---------------------------------------------------------------- мега-площади
 // Несколько мест, где квартал 3×3 (≈300 м с дорогами по краям) — одна огромная площадь без
@@ -196,8 +313,10 @@ export const BIG_KINDS = ['gate', 'chalice', 'spiral', 'ring', 'halo'];
 // Место высадки Вторжения (SITE в boss/invasion.js) и его сцены: мега-площади обходят его стороной
 const INVASION_SITE = { x: -400, z: -1050 };
 export const MEGA_SITES = (() => {
-  const g = CITY.grid, rnd = mulberry32(CITY.seed + 777), B = CITY.block;
+  const g = CITY.grid, rnd = mulberry32(CITY.seed + 777), B = CITY.block, O = CORE_OFF, G0 = CORE_GRID;
   const cell = (x) => Math.floor((x + HALF) / B);
+  // Тип квартала до расширения: места площадей выбираются по прежнему городу
+  const typeOld = (k) => (FRESH[k] ? (FRESH[k] === 2 ? BLOCK.SUBURB : BLOCK.EMPTY) : blockTypes[k]);
   // Площадь телебашни 3×3 — первой, остальные обходят её стороной
   const tower = { i: cell(TV_TOWER.x), j: cell(TV_TOWER.z), x: TV_TOWER.x, z: TV_TOWER.z, half: B * 1.5, tower: true, n: 1 };
   const axisSite = (x, z, kind) => ({ i: cell(x), j: cell(z), x, z, half: B * 1.5, n: 1, kind, axis: true });
@@ -208,14 +327,14 @@ export const MEGA_SITES = (() => {
   for (const s of axis) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) blockTypes[(s.j + b) * g + (s.i + a)] = BLOCK.MEGA;
   const free = (i, j, n) => {
     for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) {
-      const t = blockTypes[(j + b) * g + (i + a)];
+      const t = typeOld((j + b) * g + (i + a));
       if (t !== BLOCK.URBAN && t !== BLOCK.SUBURB) return false;
     }
     return true;
   };
   // Гигантская сфера: площадь 5×5 кварталов примерно в километре от главного небоскрёба
   let giant = null, giantScore = Infinity;
-  for (let i = 3; i < g - 3; i++) for (let j = 3; j < g - 3; j++) {
+  for (let i = O + 3; i < O + G0 - 3; i++) for (let j = O + 3; j < O + G0 - 3; j++) {
     if (Math.abs(j - CITY.riverRow) < 4 || !free(i, j, 2)) continue;
     const x = -HALF + (i + 0.5) * B, z = -HALF + (j + 0.5) * B;
     if (inOldTown(x, z) || Math.hypot(x - tower.x, z - tower.z) < 700) continue;
@@ -227,9 +346,9 @@ export const MEGA_SITES = (() => {
   // Место под площадь (n — полуширина в кварталах): только городская или пригородная застройка,
   // вдали от реки, небоскрёбов, старого города, спального района и кампуса
   const fits = (i, j, n) => {
-    if (i < n + 1 || j < n + 1 || i >= g - n - 1 || j >= g - n - 1 || Math.abs(j - CITY.riverRow) < n + 2 || !free(i, j, n)) return false;
+    if (i - O < n + 1 || j - O < n + 1 || i - O >= G0 - n - 1 || j - O >= G0 - n - 1 || Math.abs(j - CITY.riverRow) < n + 2 || !free(i, j, n)) return false;
     const x = -HALF + (i + 0.5) * B, z = -HALF + (j + 0.5) * B;
-    if (skylineAt(x, z) > 0.3 || inOldTown(x, z) || Math.hypot(x - LANDMARK.x, z - LANDMARK.z) < 700) return false;
+    if (skyline0(x, z) > 0.3 || inOldTown(x, z) || Math.hypot(x - LANDMARK.x, z - LANDMARK.z) < 700) return false;
     if (Math.hypot(x - INVASION_SITE.x, z - INVASION_SITE.z) < 700 + n * 100) return false;
     if (Math.hypot(x - DISTRICTS.sleeper.x, z - DISTRICTS.sleeper.z) < DISTRICTS.sleeper.r + 150 + n * 100) return false;
     return Math.hypot(x - DISTRICTS.campus.x, z - DISTRICTS.campus.z) >= DISTRICTS.campus.r + 150 + n * 100;
@@ -238,7 +357,7 @@ export const MEGA_SITES = (() => {
   const far = (c, d) => !sites.some((s) => Math.hypot(s.x - c.x, s.z - c.z) < d + (s.n - 1) * 150);
   // Новые гиганты на площадях 5×5 — кольцом в 1,6–3,8 км от главного небоскрёба, далеко друг от друга
   const big = [];
-  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+  for (let i = O; i < O + G0; i++) for (let j = O; j < O + G0; j++) {
     if (!fits(i, j, 2)) continue;
     const x = -HALF + (i + 0.5) * B, z = -HALF + (j + 0.5) * B, d = Math.hypot(x - LANDMARK.x, z - LANDMARK.z);
     if (d > 1600 && d < 3800) big.push({ i, j, x, z, r: rnd() });
@@ -249,7 +368,7 @@ export const MEGA_SITES = (() => {
     if (c) sites.push({ i: c.i, j: c.j, x: c.x, z: c.z, half: B * 2.5, n: 2, kind });
   }
   const cands = [];
-  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) if (fits(i, j, 1)) cands.push({ i, j, x: -HALF + (i + 0.5) * B, z: -HALF + (j + 0.5) * B, r: rnd() });
+  for (let i = O; i < O + G0; i++) for (let j = O; j < O + G0; j++) if (fits(i, j, 1)) cands.push({ i, j, x: -HALF + (i + 0.5) * B, z: -HALF + (j + 0.5) * B, r: rnd() });
   cands.sort((p, q) => p.r - q.r);
   let reg = 0;
   for (const c of cands) {
@@ -257,20 +376,69 @@ export const MEGA_SITES = (() => {
     if (!far(c, 850)) continue;
     sites.push({ i: c.i, j: c.j, x: c.x, z: c.z, half: B * 1.5, n: 1, reg: reg++ });
   }
-  for (const s of sites) for (let a = -s.n; a <= s.n; a++) for (let b = -s.n; b <= s.n; b++) blockTypes[(s.j + b) * g + (s.i + a)] = BLOCK.MEGA;
+  for (const s of sites) for (let a = -s.n; a <= s.n; a++) for (let b = -s.n; b <= s.n; b++) {
+    blockTypes[(s.j + b) * g + (s.i + a)] = BLOCK.MEGA;
+    FRESH[(s.j + b) * g + (s.i + a)] = 0;
+  }
   return sites;
 })();
+
+// ---------------------------------------------------------------- сверхкварталы района гигантов
+// 3×2, 2×2 и 2×1 квартала без внутренних улиц: на них встают широкие громады прямо на землю (опор под
+// домами нет — автор: «лучше расстояния больше, а не узкие ноги»). Внутренних улиц нет ни для машин,
+// людей и фонарей (inMega), ни на земле (ATLAS_MERGE: 1 — слит с соседом по +x, 2 — по −x, 4 — по +z, 8 — по −z)
+export const ATLAS_SUPER = [];
+export const ATLAS_MERGE = new Uint8Array(CITY.grid * CITY.grid);
+const SUPER_AT = new Int32Array(CITY.grid * CITY.grid);
+{
+  const g = CITY.grid, B = CITY.block, rnd = mulberry32(CITY.seed + 1301);
+  const ok = (i, j) => {
+    if (i < 0 || j < 0 || i >= g || j >= g || SUPER_AT[j * g + i] || FRESH[j * g + i] || blockTypes[j * g + i] !== BLOCK.URBAN) return false;
+    const x = -HALF + (i + 0.5) * B, z = -HALF + (j + 0.5) * B;
+    return !inOldTown(x, z) && !inSleeper(x, z) && inAtlas(x, z);
+  };
+  const fits = (i, j, [nx, nz]) => {
+    for (let a = 0; a < nx; a++) for (let b = 0; b < nz; b++) if (!ok(i + a, j + b)) return false;
+    return true;
+  };
+  const SIZES = [[3, 2], [2, 3], [2, 2], [2, 1], [1, 2]];
+  for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) {
+    if (!ok(i, j)) continue;
+    const K = atlasK(-HALF + (i + 1) * B, -HALF + (j + 1) * B), r = rnd();
+    // Чем ближе к сердцевине грозди, тем чаще громады и тем они шире
+    const from = K > 0.55 && r < 0.14 ? (rnd() < 0.5 ? 0 : 1) : r < 0.12 + 0.3 * K ? 2 : r < 0.48 ? (rnd() < 0.5 ? 3 : 4) : -1;
+    if (from < 0) continue;
+    const size = SIZES.slice(from).find((q) => fits(i, j, q));
+    if (!size) continue;
+    const [nx, nz] = size, id = ATLAS_SUPER.length + 1;
+    ATLAS_SUPER.push({ i, j, nx, nz, x: -HALF + (i + nx / 2) * B, z: -HALF + (j + nz / 2) * B, hx: nx * B / 2, hz: nz * B / 2 });
+    for (let a = 0; a < nx; a++) for (let b = 0; b < nz; b++) {
+      const k = (j + b) * g + i + a;
+      SUPER_AT[k] = id;
+      ATLAS_MERGE[k] = (a < nx - 1 ? 1 : 0) | (a > 0 ? 2 : 0) | (b < nz - 1 ? 4 : 0) | (b > 0 ? 8 : 0);
+    }
+  }
+}
+// Сверхквартал, в который входит квартал точки
+export function superAt(x, z) {
+  const g = CITY.grid, i = Math.floor((x + HALF) / CITY.block), j = Math.floor((z + HALF) / CITY.block);
+  if (i < 0 || j < 0 || i >= g || j >= g) return null;
+  const id = SUPER_AT[j * g + i];
+  return id ? ATLAS_SUPER[id - 1] : null;
+}
 
 // ---------------------------------------------------------------- край города
 // Плоская городская земля лежит только под городом: под непустыми кварталами и полосой в один
 // квартал вокруг них (на восток — до первой колонны моря, там набережная). Дальше — настоящий рельеф.
 // CITY_SDF — расстояние со знаком (м) от центра квартала до края этой области: < 0 внутри
+const EXT_SDF = new Float32Array(CITY.grid * CITY.grid);
 export const CITY_SDF = (() => {
   const g = CITY.grid, B = CITY.block, R = 10;
   const core = (i, j) => i >= 0 && j >= 0 && i < g && j < g && blockTypes[j * g + i] !== BLOCK.EMPTY;
   const inside = new Uint8Array(g * g);
   for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
     if (-HALF + i * B >= EAST + B) continue;    // дальше первой колонны моря — только море
+    if (-HALF + (i + 1) * B <= -CORE_HALF) continue; // западнее прежней сетки — горы
     let k = 0;
     for (let a = -1; a <= 1 && !k; a++) for (let b = -1; b <= 1 && !k; b++) k = core(i + a, j + b) ? 1 : 0;
     inside[j * g + i] = k;
@@ -286,22 +454,76 @@ export const CITY_SDF = (() => {
     }
     s[j * g + i] = me ? -(best - B / 2) : best - B / 2;
   }
+  // Кварталы расширения — точное расстояние без предела R: новые ряды на севере и юге и новые кварталы
+  // внутри прежней сетки (FRESH). Без последних за краем сетки до новых окраин считалось бы только
+  // по прямой на юг или север, и в предгорьях по линии переключения шёл бы излом «пилой»
+  const ext = new Uint8Array(g * g);
+  const fresh = (i, j) => {
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      const ii = i + a, jj = j + b;
+      if (ii >= 0 && jj >= 0 && ii < g && jj < g && FRESH[jj * g + ii]) return true;
+    }
+    return false;
+  };
+  for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) {
+    const k = j * g + i;
+    if (inside[k] && (j < CORE_OFF || j >= CORE_OFF + CORE_GRID || fresh(i, j))) ext[k] = 1;
+  }
+  const dOut = edt2(ext, g, 1), dIn = edt2(ext, g, 0);
+  for (let k = 0; k < g * g; k++) EXT_SDF[k] = ext[k] ? -(Math.sqrt(dIn[k]) * B - B / 2) : Math.sqrt(dOut[k]) * B - B / 2;
   return s;
 })();
-export function citySDF(x, z) {
-  const g = CITY.grid, B = CITY.block, S = CITY_SDF;
-  const fx = (x + HALF) / B - 0.5, fz = (z + HALF) / B - 0.5;
-  const cx = clamp(fx, 0, g - 1.001), cz = clamp(fz, 0, g - 1.001);
+// Квадраты расстояний (в кварталах) от центра каждой клетки до ближайшей клетки, где mask === want
+// (Felzenszwalb–Huttenlocher: по столбцам, потом по строкам)
+function edt2(mask, g, want) {
+  const INF = 1e10, f = new Float64Array(g), d = new Float64Array(g), v = new Int32Array(g), zb = new Float64Array(g + 1);
+  const out = new Float64Array(g * g);
+  const pass = () => {
+    let k = 0; v[0] = 0; zb[0] = -INF; zb[1] = INF;
+    for (let q = 1; q < g; q++) {
+      let s = (f[q] + q * q - f[v[k]] - v[k] * v[k]) / (2 * q - 2 * v[k]);
+      while (s <= zb[k]) { k--; s = (f[q] + q * q - f[v[k]] - v[k] * v[k]) / (2 * q - 2 * v[k]); }
+      k++; v[k] = q; zb[k] = s; zb[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < g; q++) { while (zb[k + 1] < q) k++; d[q] = (q - v[k]) ** 2 + f[v[k]]; }
+  };
+  for (let i = 0; i < g; i++) {
+    for (let j = 0; j < g; j++) f[j] = mask[j * g + i] === want ? 0 : INF;
+    pass();
+    for (let j = 0; j < g; j++) out[j * g + i] = d[j];
+  }
+  for (let j = 0; j < g; j++) {
+    for (let i = 0; i < g; i++) f[i] = out[j * g + i];
+    pass();
+    for (let i = 0; i < g; i++) out[j * g + i] = d[i];
+  }
+  return out;
+}
+// Значение в точке по кварталам с центрами в [lo, hi] (индексы); за ними — ещё расстояние до них
+function sampleSDF(S, fx, fz, lo, hi) {
+  const g = CITY.grid;
+  const cx = clamp(fx, lo, hi), cz = clamp(fz, lo, hi);
   const i = Math.floor(cx), j = Math.floor(cz), u = cx - i, v = cz - j;
   const h = lerp(lerp(S[j * g + i], S[j * g + i + 1], u), lerp(S[(j + 1) * g + i], S[(j + 1) * g + i + 1], u), v);
-  // За краем сетки — ещё расстояние до неё
-  return h + Math.hypot(fx - cx, fz - cz) * B;
+  return h + Math.hypot(fx - cx, fz - cz) * CITY.block;
+}
+export function citySDF(x, z) {
+  const B = CITY.block, fx = (x + HALF) / B - 0.5, fz = (z + HALF) / B - 0.5, hi = CORE_OFF + CORE_GRID - 1;
+  // Как до расширения: внутри прежней сетки — по CITY_SDF, за ней — расстояние до её края (иначе рельеф в
+  // полосе 9,6–12 км, где CITY_SDF упирается в предел R, лёг бы ровно, и ближние горы бы осели)
+  const core = sampleSDF(CITY_SDF, fx, fz, CORE_OFF, hi - 0.001);
+  if (fx >= CORE_OFF && fx <= hi && fz >= CORE_OFF && fz <= hi) return core;
+  // За прежней сеткой — ещё новые ряды города: где они ближе, считаем от них (рельеф отступает от новых окраин)
+  return Math.min(core, sampleSDF(EXT_SDF, fx, fz, 0, CITY.grid - 1.001));
 }
 
-// Мега-площадь, в которую попадает точка (pad > 0 — отступ внутрь от краёв, например под тротуары)
+// Мега-площадь или сверхквартал гигантов, в который попадает точка (pad > 0 — отступ внутрь от краёв,
+// например под тротуары): внутри нет улиц
 export function inMega(x, z, pad = 0) {
   for (const s of MEGA_SITES) if (Math.abs(x - s.x) < s.half - pad && Math.abs(z - s.z) < s.half - pad) return s;
-  return null;
+  const s = superAt(x, z);
+  return s && Math.abs(x - s.x) < s.hx - pad && Math.abs(z - s.z) < s.hz - pad ? s : null;
 }
 
 // Дороги вдоль оси Z (x = -HALF + k*block) пересекают реку. Мост — на каждой второй,
@@ -350,7 +572,7 @@ export const coastX = (z) => {
     + smoothstep(20000, 34000, Math.abs(z)) * (9000 + (fbm(z * 0.00008, 9.1, 3) - 0.5) * 8000)
     // За краем карты (только дальняя земля) берег уходит далеко на восток — море становится заливом
     + smoothstep(51000, 90000, Math.abs(z)) * (fbm(z * 0.000012, 2.3, 3) * 120000 - 20000);
-  return lerp(QUAY_X, wild, smoothstep(PLANE_HALF, PLANE_HALF + 2500, Math.abs(z)));
+  return lerp(QUAY_X, wild, smoothstep(CORE_PLANE, CORE_PLANE + 2500, Math.abs(z)));
 };
 
 // Равнины (0..1): широкие луга и поля между горными массивами
@@ -603,7 +825,7 @@ function terrainCore(x, z, withMountains) {
   // Долина реки: на запад к горам и на восток к морю
   {
     const w = RIVER_HALF_W + 40 + Math.min(1, Math.max(0, -x / 8000)) * 120;
-    const dz = Math.abs(z - RIVER_Z - Math.sin(x * 0.0006) * 300 * smoothstep(-HALF, -HALF - 3000, x));
+    const dz = Math.abs(z - RIVER_Z - Math.sin(x * 0.0006) * 300 * smoothstep(-CORE_HALF, -CORE_HALF - 3000, x));
     const valley = 1 - smoothstep(w, w * 3.5, dz);
     h = lerp(h, WORLD.riverBed + 1, valley);
   }
@@ -629,7 +851,7 @@ function terrainCore(x, z, withMountains) {
 
   // Море на востоке (поверх всего): у города — сразу глубина за набережной
   const cx = coastX(z);
-  const width = lerp(60, 1200, smoothstep(PLANE_HALF, PLANE_HALF + 2500, Math.abs(z)));
+  const width = lerp(60, 1200, smoothstep(CORE_PLANE, CORE_PLANE + 2500, Math.abs(z)));
   const sea = smoothstep(cx - 20, cx + width, x);
   h = lerp(h, Math.min(SEA_BED, -45 - (x - cx) * 0.01), sea);
 
@@ -664,7 +886,7 @@ function karstAt(x, z) {
     fade *= smoothstep(PLANE_HALF + 400, PLANE_HALF + 1600, cityD(x, z));
     // В долине реки башен нет — иначе они перегораживают русло (та же извилина, что в terrainCore)
     const rw = RIVER_HALF_W + 40 + Math.min(1, Math.max(0, -x / 8000)) * 120;
-    const rdz = Math.abs(z - RIVER_Z - Math.sin(x * 0.0006) * 300 * smoothstep(-HALF, -HALF - 3000, x));
+    const rdz = Math.abs(z - RIVER_Z - Math.sin(x * 0.0006) * 300 * smoothstep(-CORE_HALF, -CORE_HALF - 3000, x));
     fade *= smoothstep(rw * 2, rw * 4 + 300, rdz);
     if (fade <= 0) continue;
     const C = 520, ci = Math.floor(x / C), cj = Math.floor(z / C);
@@ -736,7 +958,7 @@ export function sampleTerrain(x, z) {
 // Центр русла и полуширина реки в точке x (в приморском городе река прямая)
 export const riverZAt = () => RIVER_Z;
 export const riverHWAt = () => RIVER_HALF_W;
-export const inRiver = (x, z) => Math.abs(z - riverZAt(x)) < riverHWAt(x) && Math.abs(x) < PLANE_HALF;
+export const inRiver = (x, z) => Math.abs(z - riverZAt(x)) < riverHWAt(x) && Math.abs(x) < CORE_PLANE;
 // Шейдерные функции реки: riverZ(x), riverHW(x)
 export const RIVER_GLSL = `
   float riverZ(float x) { return ${RIVER_Z.toFixed(1)}; }

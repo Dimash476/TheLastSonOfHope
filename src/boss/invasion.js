@@ -16,6 +16,7 @@ import { BattleFX } from './battlefx.js';
 import { spaceK } from './kin.js';
 import { reelHit } from '../player/model.js';
 import { PLAYER as PC } from '../config.js';
+import { inAtlas } from '../world/layout.js';
 import { clamp, lerp, smoothstep } from '../utils.js';
 
 // Режим «Вторжение»: предупреждение → корабль входит в атмосферу → десант и генерал спускаются →
@@ -607,10 +608,11 @@ export class Invasion {
     if (this.stage === 'duel' && this.pool) this.xarg.defendShip();
   }
 
-  // Бой тянется к центру города: сильные удары отбрасывают туда, где есть что ломать
+  // Бой тянется к центру города: сильные удары отбрасывают туда, где есть что ломать.
+  // В районе гигантов ломать есть что везде: там генерал летит туда, куда бьют
   arenaDir(dir, k = 0.8) {
     const p = this.heroC, r = Math.hypot(p.x, p.z);
-    if (r < ARENA_R || p.y > 2000 || spaceK(p.y) > 0) return dir;
+    if (r < ARENA_R || p.y > 2000 || spaceK(p.y) > 0 || inAtlas(p.x, p.z)) return dir;
     _r.set(-p.x, 0, -p.z).normalize();
     return dir.addScaledVector(_r, clamp((r - ARENA_R) / 800, 0, 1) * k).normalize();
   }

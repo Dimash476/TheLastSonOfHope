@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY, TRAFFIC, DEBRIS } from '../config.js';
-import { HALF, BLOCK, blockAt } from './layout.js';
+import { HALF, BLOCK, blockAt, superAt } from './layout.js';
 
 const SHIRTS = [0x2f3e57, 0x7a2a2a, 0xd8d6d0, 0x2b2b2d, 0x4f6b4a, 0xb08a4a, 0x5b5f66, 0x8aa6c2, 0x6d4c6e, 0xc8b89a, 0x1f4a6e, 0xa8432f, 0xe8e4da];
 const PANTS = [0x22304a, 0x2b2b2b, 0x4a3b2a, 0x5a5f66, 0x1e3b5a, 0x6b6457, 0xbab3a3, 0x3a3f46];
@@ -237,7 +237,8 @@ export class People {
       const a = Math.random() * Math.PI * 2, r = 25 + Math.random() * Math.random() * (TRAFFIC.radius * 0.5);
       const x = focus.x + Math.cos(a) * r, z = focus.z + Math.sin(a) * r;
       const t = blockAt(x, z);
-      if (t === BLOCK.EMPTY || t === BLOCK.RIVER || t === BLOCK.MEGA) continue;
+      // В сверхквартале гигантов обход квартала прошёл бы сквозь громаду
+      if (t === BLOCK.EMPTY || t === BLOCK.RIVER || t === BLOCK.MEGA || superAt(x, z)) continue;
       // Часть людей сидит на скамейках, ждёт автобус, торгует у тележки
       if (!p.jog && Math.random() < 0.2 && this.trySpot(p, x, z)) return;
       p.block = [Math.floor((x + HALF) / CITY.block), Math.floor((z + HALF) / CITY.block)];

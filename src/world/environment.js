@@ -4,7 +4,7 @@ import { CITY, WORLD, SPACE } from '../config.js';
 import { mulberry32, smoothstep, lerp } from '../utils.js';
 import { SUN } from './bodies.js';
 import { RIVER_GLSL, farHeights } from './layout.js';
-import { HALF, EAST, CITY_SDF, citySDF, PLANE_HALF, RIVER_Z, RIVER_HALF_W, TOWNS, blockTypes, TERRAIN_RES, TERRAIN_TILE, terrainHeights, coastX, forestMask, QUAY_X, SEA_BED, BIG_PARK, POND, STADIUM, BEACH, plainK, MEGA_SITES, ISLE, isleToWorld, islandSample, DISTRICTS } from './layout.js';
+import { HALF, EAST, CITY_SDF, citySDF, PLANE_HALF, CORE_PLANE, RIVER_Z, RIVER_HALF_W, TOWNS, blockTypes, TERRAIN_RES, TERRAIN_TILE, terrainHeights, coastX, forestMask, QUAY_X, SEA_BED, BIG_PARK, POND, STADIUM, BEACH, plainK, MEGA_SITES, ATLAS_MERGE, ISLE, isleToWorld, islandSample, DISTRICTS } from './layout.js';
 
 const _toSun = new THREE.Vector3(), _qSun = new THREE.Quaternion(), _qI = new THREE.Quaternion(), _white = new THREE.Color();
 
@@ -562,8 +562,8 @@ export class Environment {
   createGroundMaterial() {
     const g = CITY.grid;
     const data = new Uint8Array(g * g);
-    // Тип квартала — в старших 4 битах
-    for (let k = 0; k < g * g; k++) data[k] = blockTypes[k] * 16;
+    // Тип квартала — в старших 4 битах, в младших — с какими соседями квартал слит в сверхквартал гигантов
+    for (let k = 0; k < g * g; k++) data[k] = blockTypes[k] * 16 + ATLAS_MERGE[k];
     const tex = new THREE.DataTexture(data, g, g, THREE.RedFormat, THREE.UnsignedByteType);
     tex.magFilter = tex.minFilter = THREE.NearestFilter;
     tex.needsUpdate = true;
@@ -646,6 +646,14 @@ export class Environment {
               float code = floor(texture2D(uBlockMap, (bidx0 + 0.5) / uGrid).r * 255.0 + 0.5);
               type = floor(code / 16.0);
               zone = code - type * 16.0;
+            }
+            // Сверхквартал района гигантов: стороны, слитые с соседом, — не улица, а общая площадь
+            float merged = step(0.5, zone);
+            if (merged > 0.5) {
+              float mE = mod(zone, 2.0), mW = mod(floor(zone / 2.0), 2.0), mS = mod(floor(zone / 4.0), 2.0), mN = floor(zone / 8.0);
+              if ((lp.x > uBlock * 0.5 ? mE : mW) > 0.5) d.x = 1e3;
+              if ((lp.y > uBlock * 0.5 ? mS : mN) > 0.5) d.y = 1e3;
+              minD = min(d.x, d.y);
             }
             float inTown = 0.0;
             for (int i = 0; i < ${TOWNS.length}; i++) {
@@ -731,6 +739,11 @@ export class Environment {
                 vec3 plaza = stone * (0.92 + 0.08 * vnoise(p * 0.3)) * (1.0 - step(0.46, max(tl.x, tl.y)) * 0.12);
                 col = mix(col, plaza, step(length(bcen - uCampus.xy), 1.0));
               }
+            }
+            // Площадь сверхквартала: крупная гранитная плитка одним тоном на всю площадь
+            if (merged > 0.5) {
+              vec2 tl = abs(fract(p / 2.5) - 0.5);
+              col = vec3(0.50, 0.48, 0.45) * (0.9 + 0.1 * vnoise(p * 0.11)) * (1.0 - step(0.47, max(tl.x, tl.y)) * 0.12);
             }
             // AO у линии застройки: тротуар у фасадов и двор у стен видят меньше неба
             if (type < 0.5 && inMain > 0.5 && inPark < 0.5 && inMegaP < 0.5) {
@@ -1113,7 +1126,7 @@ export class Environment {
   createQuay() {
     const group = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({ color: 0x77736b, roughness: 0.9 });
-    const depth = -SEA_BED, z0 = -PLANE_HALF, z1 = PLANE_HALF;
+    const depth = -SEA_BED, z0 = -CORE_PLANE, z1 = CORE_PLANE;
     const spans = [[z0, RIVER_Z - RIVER_HALF_W], [RIVER_Z + RIVER_HALF_W, BEACH.minZ], [BEACH.maxZ, z1]];
     for (const [a, b] of spans) {
       const wall = new THREE.Mesh(new THREE.PlaneGeometry(b - a, depth), mat);

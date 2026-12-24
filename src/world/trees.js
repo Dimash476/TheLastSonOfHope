@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
 import { mulberry32 } from '../utils.js';
-import { HALF, BLOCK, blockTypes, BIG_PARK, POND, PLANE_HALF, forestMask, groundHeight, fbm, parkPathDist, bigParkPaths, bigParkPathDist, PARK_RING, MEGA_SITES, cityD } from './layout.js';
+import { HALF, BLOCK, blockTypes, BIG_PARK, POND, PLANE_HALF, forestMask, groundHeight, fbm, parkPathDist, bigParkPaths, bigParkPathDist, PARK_RING, MEGA_SITES, cityD, inMega, inFlorida } from './layout.js';
 
 const CELL = 60;
 const CHUNK = 500;      // крупные участки — меньше вызовов отрисовки
@@ -70,10 +70,8 @@ export class Trees {
         const steps = type === BLOCK.URBAN ? [17, 50, 83] : [20, 40, 60, 80];
         for (const t of steps) {
           if (rnd() < 0.15) continue;
-          add(bx + t, bz + inset);
-          add(bx + t, bz + B - inset);
-          add(bx + inset, bz + t);
-          add(bx + B - inset, bz + t);
+          // Внутри сверхквартала гигантов улиц нет — и деревьев вдоль них; во Флориде вдоль улиц пальмы (beach.js)
+          for (const [x, z] of [[bx + t, bz + inset], [bx + t, bz + B - inset], [bx + inset, bz + t], [bx + B - inset, bz + t]]) if (!inMega(x, z, 12) && !inFlorida(x, z)) add(x, z);
         }
       }
     }

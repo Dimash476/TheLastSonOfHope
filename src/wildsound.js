@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MUSIC_VOLUME } from './audio.js';
-import { BIG_PARK, POND, RIVER_Z, RIVER_HALF_W, PLANE_HALF, HALF, DISTRICTS, BLOCK, blockAt, forestMask, sampleTerrain, islandSample, cityShape, URBAN_K } from './world/layout.js';
+import { BIG_PARK, POND, RIVER_Z, RIVER_HALF_W, PLANE_HALF, CORE_PLANE, cityD, HALF, DISTRICTS, BLOCK, blockAt, forestMask, sampleTerrain, islandSample, cityShape, URBAN_K } from './world/layout.js';
 
 // Живые голоса мира поверх soundscape: всё синтезируется, без файлов.
 // Природа: листва на ветру, певчие птицы днём, совы и лягушки ночью, утки у воды,
@@ -93,7 +93,9 @@ export class WildSound {
     this.updatePartyTrack(world, camera, env, menu || quiet, slow, dt);
     const ctx = a.ctx, t = ctx.currentTime, cam = camera.position;
     const r = Math.max(Math.abs(cam.x), Math.abs(cam.z));
-    const outside = r > PLANE_HALF;
+    // Метры за краем города (< 0 — в городе): прежний квадрат, а за ним — кварталы расширения на севере и юге
+    const dc = r > CORE_PLANE ? Math.min(r - CORE_PLANE, cityD(cam.x, cam.z) - PLANE_HALF) : r - CORE_PLANE;
+    const outside = dc > 0;
     const h = outside ? sampleTerrain(cam.x, cam.z) : 0;
     // Вдали от Земли (другая система, карта планеты, далёкий космос) природы нет
     const low = away ? 0 : 1 - ss(cam.y - Math.max(0, h), 25, 220);
@@ -101,7 +103,7 @@ export class WildSound {
     const bt = r < HALF ? blockAt(cam.x, cam.z) : -1;
     const inBig = cam.x > BIG_PARK.minX && cam.x < BIG_PARK.maxX && cam.z > BIG_PARK.minZ && cam.z < BIG_PARK.maxZ;
     const inPark = inBig || bt === BLOCK.PARK || bt === BLOCK.BIGPARK;
-    const country = ss(r, PLANE_HALF + 100, PLANE_HALF + 700);
+    const country = ss(dc, 100, 700);
     const forest = outside ? forestMask(cam.x, cam.z, h) : 0;
     const green = Math.max(inPark ? 1 : 0, country * 0.8, forest) * low * (1 - rain * 0.7);
     const live = paused ? 0 : 1;
@@ -115,7 +117,7 @@ export class WildSound {
 
     // ---- вода: утки днём, лягушки ночью
     const dPond = Math.hypot(cam.x - POND.x, cam.z - POND.z) - POND.r;
-    const dRiver = Math.abs(cam.x) < PLANE_HALF ? Math.abs(cam.z - RIVER_Z) - RIVER_HALF_W : 1e9;
+    const dRiver = Math.abs(cam.x) < CORE_PLANE ? Math.abs(cam.z - RIVER_Z) - RIVER_HALF_W : 1e9;
     const water = Math.max(1 - ss(dPond, 10, 140), 1 - ss(dRiver, 10, 110)) * low;
     const wp = () => (dPond < dRiver
       ? new THREE.Vector3(POND.x + (Math.random() - 0.5) * POND.r, 0.3, POND.z + (Math.random() - 0.5) * POND.r)

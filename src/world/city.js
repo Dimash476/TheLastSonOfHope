@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { CITY, WORLD, DEBRIS } from '../config.js';
-import { mulberry32, clamp, lerp } from '../utils.js';
+import { mulberry32, clamp, lerp, smoothstep } from '../utils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeShapeGeometries, createShapeMaterial, addGeometricBlock, addSkyTower, addMegaLandmark, addTvTower } from './landmarks.js';
-import { MEGA_SITES, DISTRICTS, inSleeper, inCampus, riverZAt, riverHWAt, EAST, cityShape, URBAN_K, styleAt } from './layout.js';
+import { MEGA_SITES, DISTRICTS, inSleeper, inCampus, riverZAt, riverHWAt, EAST, cityShape, URBAN_K, styleAt, atlasK, inAtlas, ATLAS_SUPER, superAt, inFlorida, FRESH, CORE_GRID, CORE_OFF, baseShape } from './layout.js';
 
 import { BLOCK, HALF, blockTypes, isBridgeRoad, RIVER_Z, RIVER_HALF_W, TOWNS, groundHeight, skylineAt, inOldTown, LANDMARK, QUAY_X, blockAt, BEACH, PIER, pierDeckY, beachHeight } from './layout.js';
 
@@ -44,6 +44,14 @@ const FUTURE_WHITE = [0xf0f2f2, 0xe4e8ea, 0xd8dcd8];
 const CAL_PALETTE = [0xf0e6d2, 0xe9d8bc, 0xf4efe6, 0xe2cfae, 0xd9c3a0, 0xeee2cc, 0xcfd8d6,
   0xf2c9a8, 0xeec1c0, 0xcfe3cf, 0xf3e2a6, 0xecc3a8, 0xd9cfe3, 0xe8d4e0];   // пастель: персик, розовый, мята, лимон, лаванда
 const CAL_ROOFS = [0xb5562e, 0xc0643a, 0xa94b2a, 0x9c4426, 0xb86a40];
+// Район гигантов: тёмное и стальное стекло (синий перевес — шейдер видит стекло), графит, гранит, известняк
+const ATLAS_GLASS = [0x3a4a5c, 0x4a5f78, 0x5b6e82, 0x355a66, 0x8fa3b8, 0x6d8fb8, 0x2f3d4f, 0x7f97ad, 0x5a8fa6];
+const ATLAS_STONE = [0x3f3a38, 0x55504b, 0x6b6560, 0x8e8a84, 0xb9ad98, 0xcdbb9c, 0xa49a8a, 0x4c4f55];
+// Флорида: пастель без синевы и без красного перевеса — шейдер считает такие стены штукатуркой (см. выше)
+const FL_PASTEL = [0xc4ead2, 0xfbe7a1, 0xf8d2d6, 0xfdd5b8, 0xe3c6e6, 0xd0eee0, 0xf6cdb5, 0xf7f3ea];
+const FL_WHITE = [0xf4f1ea, 0xeeeae0, 0xe9edea, 0xf2ece0];
+const FL_GLASS = [0x6fb7c8, 0x7fc4d0, 0x5aa8b8];
+const ATLAS_SEG = 18;     // м: секции гигантов крупнее обычных 12 м
 const FALL_CHAIN = 12;    // столько кусков в воздухе — и цепочка обрушений больше не ломает дома (city.canChain)
 
 const CELL = 50;  // ячейка пространственной сетки
@@ -113,8 +121,15 @@ export class City {
     // Гиганты на мега-площадях (кварталы MEGA ниже пропускаются)
     MEGA_SITES.forEach((s, i) => (s.tower ? addTvTower(this, s) : addMegaLandmark(this, s, i, mulberry32(CITY.seed + 900 + i))));
     const at = (cx, cz, D) => Math.abs(cx - D.x) < 50 && Math.abs(cz - D.z) < 50;
-    for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
-      const type = blockTypes[j * g + i];
+    const atlas = [];   // кварталы района гигантов
+    const florida = []; // кварталы Флориды
+    // Прежняя сетка — в прежнем порядке и с прежней случайностью: дома те же, что до расширения города
+    // (24 декабря). Кварталы расширения (FRESH) строятся ниже своим потоком; бывший пригород — сперва
+    // вхолостую, как раньше, чтобы случайность следующих кварталов не сдвинулась
+    for (let i0 = 0; i0 < CORE_GRID; i0++) for (let j0 = 0; j0 < CORE_GRID; j0++) {
+      const i = i0 + CORE_OFF, j = j0 + CORE_OFF, k = j * g + i;
+      if (FRESH[k] === 1) continue;
+      const type = FRESH[k] ? BLOCK.SUBURB : blockTypes[k];
       const bx = -HALF + i * CITY.block, bz = -HALF + j * CITY.block;
       const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
       if (type === BLOCK.URBAN) {
@@ -123,25 +138,289 @@ export class City {
         else if (inCampus(cx, cz)) this.fillCampusBlock(bx, bz, rnd, at(cx, cz, DISTRICTS.campus));
         else if (inSleeper(cx, cz)) this.fillSleeperBlock(bx, bz, rnd);
         else if (inOldTown(cx, cz)) this.fillOldTownBlock(bx, bz, rnd);
-        // Там, где нет высоток, — иногда квартал-площадь с необычной постройкой
-        // (реже, чем раньше: город не должен выглядеть набором случайных фигур)
-        else if (skylineAt(cx, cz) < 0.22 && rndShape() < 0.04) addGeometricBlock(this, bx, bz, rndShape);
-        // Среди небоскрёбов — башни другой формы: круглые, витые, «пули»
-        else if (skylineAt(cx, cz) > 0.5 && styleAt(cx, cz) !== 'deco' && rndShape() < 0.08) {
-          const H = lerp(CITY.baseHeight, CITY.maxHeight, skylineAt(cx, cz)) * (0.8 + rndShape() * 0.4);
-          addSkyTower(this, bx, bz, rndShape, Math.max(120, H));
-        }
-        // Средний пояс: часть кварталов — сплошной периметр домов вокруг двора
-        else if (skylineAt(cx, cz) < 0.12 && rndShape() < 0.3) this.fillPerimeterBlock(bx, bz, rnd);
-        else this.fillUrbanBlock(bx, bz, rnd, 1);
+        // Район гигантов: обычный квартал строится вхолостую и выбрасывается — так случайность
+        // остального города не сдвигается, — а гиганты встают на его место после всех кварталов
+        else if (inFlorida(cx, cz)) { this.idle(() => this.fillCityBlock(bx, bz, rnd, rndShape)); florida.push([bx, bz]); }
+        else if (inAtlas(cx, cz)) { this.idle(() => this.fillCityBlock(bx, bz, rnd, rndShape)); atlas.push([bx, bz]); }
+        else this.fillCityBlock(bx, bz, rnd, rndShape);
       } else if (type === BLOCK.SUBURB) {
         // Ближний пригород: среди частных домов — малоэтажные жилые корпуса
-        if (cityShape(cx, cz) < URBAN_K + 0.1 && rndShape() < 0.35) this.fillLowriseBlock(bx, bz, rnd);
-        else this.fillSuburbBlock(bx, bz, rnd);
+        const suburb = () => (baseShape(cx, cz) < URBAN_K + 0.1 && rndShape() < 0.35 ? this.fillLowriseBlock(bx, bz, rnd) : this.fillSuburbBlock(bx, bz, rnd));
+        if (inFlorida(cx, cz)) { this.idle(suburb); florida.push([bx, bz]); }
+        else if (FRESH[k]) this.idle(suburb);
+        else suburb();
       }
       else if (type === BLOCK.INDUSTRIAL) this.fillIndustrialBlock(bx, bz, rnd);
       else if (type === BLOCK.PORT) this.fillPortBlock(bx, bz, rnd);
       else if (type === BLOCK.STADIUM) this.addStadium(cx, cz);
+    }
+    // Кварталы расширения: в районе гигантов и во Флориде — в конец их списков, остальные — после всех
+    const fresh = [];
+    for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+      const k = j * g + i, type = blockTypes[k];
+      if (!FRESH[k] || (type !== BLOCK.URBAN && type !== BLOCK.SUBURB)) continue;
+      const bx = -HALF + i * CITY.block, bz = -HALF + j * CITY.block, cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+      if (inFlorida(cx, cz)) { if (FRESH[k] === 1) florida.push([bx, bz]); }
+      else if (type === BLOCK.URBAN && inAtlas(cx, cz)) atlas.push([bx, bz]);
+      else fresh.push([bx, bz, type]);
+    }
+    const rndAtlas = mulberry32(CITY.seed + 1223);
+    const from = this.buildings.length;
+    this.fillAtlas(atlas, rndAtlas);
+    for (let i = from; i < this.buildings.length; i++) this.buildings[i].giant = true;
+    this.fillFlorida(florida, mulberry32(CITY.seed + 1777));
+    const rndExt = mulberry32(CITY.seed + 2413), rndExtShape = mulberry32(CITY.seed + 2414);
+    for (const [bx, bz, type] of fresh) {
+      const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+      if (type === BLOCK.URBAN) this.fillCityBlock(bx, bz, rndExt, rndExtShape);
+      else if (cityShape(cx, cz) < URBAN_K + 0.1 && rndExtShape() < 0.35) this.fillLowriseBlock(bx, bz, rndExt);
+      else this.fillSuburbBlock(bx, bz, rndExt);
+    }
+  }
+
+  // Обычный городской квартал (по высотности района)
+  fillCityBlock(bx, bz, rnd, rndShape) {
+    const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+    // Там, где нет высоток, — иногда квартал-площадь с необычной постройкой
+    // (реже, чем раньше: город не должен выглядеть набором случайных фигур)
+    if (skylineAt(cx, cz) < 0.22 && rndShape() < 0.04) addGeometricBlock(this, bx, bz, rndShape);
+    // Среди небоскрёбов — башни другой формы: круглые, витые, «пули»
+    else if (skylineAt(cx, cz) > 0.5 && styleAt(cx, cz) !== 'deco' && rndShape() < 0.08) {
+      const H = lerp(CITY.baseHeight, CITY.maxHeight, skylineAt(cx, cz)) * (0.8 + rndShape() * 0.4);
+      addSkyTower(this, bx, bz, rndShape, Math.max(120, H));
+    }
+    // Средний пояс: часть кварталов — сплошной периметр домов вокруг двора
+    else if (skylineAt(cx, cz) < 0.12 && rndShape() < 0.3) this.fillPerimeterBlock(bx, bz, rnd);
+    else this.fillUrbanBlock(bx, bz, rnd, 1);
+  }
+
+  // Строит и тут же выбрасывает: нужны только вызовы случайности, сами дома — нет
+  idle(build) {
+    const n = [this.buildings.length, this.segs.length, this.runs.length, this.gasSpots.length, this.yardTrees.length];
+    build();
+    this.buildings.length = n[0];
+    this.segs.length = n[1];
+    this.runs.length = n[2];
+    this.gasSpots.length = n[3];
+    this.yardTrees.length = n[4];
+  }
+
+  // ================================================================ район гигантов «Атлас»
+  // Башни — прежние (автор 24 декабря: «здания верни как было»), только расставлены шире: на сверхквартале
+  // (layout.js, без внутренних улиц) — одна громада прямо на земле с площадью вокруг, а из обычных кварталов
+  // примерно каждый второй — площадь, так что гиганты не стоят стеной
+  fillAtlas(atlas, rnd) {
+    const B = CITY.block;
+    for (const S of ATLAS_SUPER) this.atlasMega(S, rnd);
+    for (const [bx, bz] of atlas) {
+      if (superAt(bx + B / 2, bz + B / 2)) continue;
+      const i = Math.round((bx + HALF) / B), j = Math.round((bz + HALF) / B);
+      if (((i + j) % 2 && rnd() < 0.75) || rnd() < 0.07) this.atlasPlaza(bx, bz, rnd);
+      else this.fillAtlasBlock(bx, bz, rnd);
+    }
+  }
+
+  // Громада на сверхквартале: прежняя громада над перекрёстком, только без опор — корпус стоит на земле
+  // (автор: «лучше расстояния больше, а не узкие ноги»), от края участка — площадь
+  atlasMega(S, rnd) {
+    const margin = CITY.road / 2 + CITY.sidewalk, big = S.nx * S.nz > 2;
+    const pick = (a) => a[Math.floor(rnd() * a.length)];
+    let H = lerp(big ? 520 : 380, big ? 1250 : 1000, atlasK(S.x, S.z) ** 0.75) * (0.85 + rnd() * 0.3);
+    H = Math.min(H, 1400);
+    // Отступ 16 м по длинной стороне, 6 м — у сверхквартала в один квартал шириной (как у прежней громады)
+    const W = S.nx * CITY.block - 2 * (margin + (S.nx > 1 ? 16 : 6)), D = S.nz * CITY.block - 2 * (margin + (S.nz > 1 ? 16 : 6));
+    this.atlasTrunk(S.x, S.z, W, D, H, rnd() < 0.55 ? pick(ATLAS_GLASS) : pick(ATLAS_STONE), rnd, true);
+  }
+
+  // Площадь между гигантами: иногда низкий каменный стилобат, вокруг — простор
+  atlasPlaza(bx, bz, rnd) {
+    const lot = CITY.block - (CITY.road / 2 + CITY.sidewalk) * 2, cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+    if (rnd() < 0.5) this.addBuilding({ x: cx, z: cz, w: lot - 24, d: lot - 24, h: 6 + rnd() * 6, color: ATLAS_STONE[Math.floor(rnd() * ATLAS_STONE.length)], glass: false, roof: null }, rnd);
+  }
+
+  // Квартал с одной мегабашней: широкий ствол, приземистая громада, два корпуса со скайбриджами,
+  // связка из четырёх стволов разной высоты, круглая башня или башня над широким подиумом. Высота — от
+  // 250 м по краям района до километра и выше в середине. Каждый ствол — отдельное здание: пробитый ствол
+  // рушится сам, соседние стоят. Секции крупнее обычных (ATLAS_SEG): меньше объектов, и обломки тяжелее.
+  // От края участка — отступ: между гигантами просторные улицы
+  fillAtlasBlock(bx, bz, rnd) {
+    const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2;   // ≈ 76 м
+    const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2;
+    const pick = (a) => a[Math.floor(rnd() * a.length)];
+    let H = lerp(240, 1050, atlasK(cx, cz) ** 0.75) * (0.78 + rnd() * 0.44);
+    if (rnd() < 0.05) H *= 1.3;   // редкие сверхвысокие — силуэт не ровный
+    H = Math.min(H, 1400);
+    const glassy = rnd() < 0.58;
+    const color = () => (glassy ? pick(ATLAS_GLASS) : pick(ATLAS_STONE));
+    const r = rnd(), alongX = rnd() < 0.5;
+    // (u, v) — оси квартала, alongX меняет их местами
+    const at = (u, v) => (alongX ? [cx + u, cz + v] : [cx + v, cz + u]);
+    if (r < 0.24) {
+      this.atlasTrunk(cx, cz, lot - 14 - rnd() * 8, lot - 14 - rnd() * 8, H, color(), rnd, true);
+    } else if (r < 0.38) {
+      // Приземистая громада почти на весь участок: ниже соседей, зато вдвое шире их стволов
+      this.atlasTrunk(cx, cz, lot - 10, lot - 10 - rnd() * 6, Math.max(220, H * (0.55 + rnd() * 0.15)), color(), rnd, true);
+    } else if (r < 0.58) {
+      // Два корпуса-пластины вдоль квартала, между ними — застеклённые переходы
+      const gap = 14 + rnd() * 6, w = (lot - 10 - gap) / 2, d = lot - 12 - rnd() * 8, c = color();
+      const slabs = [-1, 1].map((s, i) => {
+        const [x, z] = at(s * (gap + w) / 2, 0);
+        const b = this.atlasTrunk(x, z, alongX ? w : d, alongX ? d : w, H * (i ? 0.6 + rnd() * 0.32 : 1), c, rnd, true);
+        b.links = [];
+        return b;
+      });
+      // Переход держится на обоих корпусах: рушится опора ниже него — падает и он (см. destroySeg)
+      const low = Math.min(...slabs.map((b) => this.trunkTop(b)));
+      for (let k = 0, n = 1 + Math.floor(rnd() * 3); k < n; k++) {
+        const y0 = low * (0.22 + 0.6 * (k + rnd() * 0.6) / n), bw = 14 + rnd() * 12;
+        const br = this.newBuilding({ kind: 'building', x: cx, z: cz, color: pick(ATLAS_GLASS), glass: true });
+        br.shaped = true;   // без деталей на крыше
+        const s = this.addSeg(br, { x: cx, z: cz, w: alongX ? gap + 2 : bw, d: alongX ? bw : gap + 2, y0, h: 10 + rnd() * 8 });
+        for (const t of slabs) t.links.push(s);
+      }
+    } else if (r < 0.78) {
+      // Связка из четырёх стволов: высоты лесенкой, самый высокий — в случайном углу
+      const gap = 10 + rnd() * 4, w = (lot - 10 - gap) / 2, ks = [1, 0.8 + rnd() * 0.1, 0.62 + rnd() * 0.1, 0.42 + rnd() * 0.12];
+      const c = color(), turn = Math.floor(rnd() * 4);
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([a, b], i) => {
+        const [x, z] = at(a * (gap + w) / 2, b * (gap + w) / 2), q = (i + turn) % 4;
+        this.atlasTrunk(x, z, w, w, Math.max(160, H * ks[q]), glassy && rnd() < 0.3 ? pick(ATLAS_GLASS) : c, rnd, q === 0);
+      });
+    } else if (r < 0.88) {
+      // Круглая башня-цилиндр на низком подиуме, верхний ярус уже, наверху венец
+      this.addBuilding({ x: cx, z: cz, w: lot - 10, d: lot - 10, h: 14 + rnd() * 10, color: pick(ATLAS_STONE), glass: false, roof: null }, rnd);
+      const D = 50 + rnd() * 10, b = this.newBuilding({ kind: 'building', x: cx, z: cz, color: pick(ATLAS_GLASS), glass: true });
+      b.shaped = true;
+      const n = Math.max(3, Math.round(H / ATLAS_SEG)), sh = H / n;
+      for (let k = 0; k < n; k++) {
+        const kk = k * sh > H * 0.82 ? 0.84 : 1;
+        this.addSeg(b, { x: cx, z: cz, w: D * kk, d: D * kk, y0: 2 + k * sh, h: sh, type: 'shape', shape: 'round' });
+      }
+      this.addSeg(b, { x: cx, z: cz, w: D * 0.84, d: D * 0.84, y0: 2 + H, h: 16 + rnd() * 10, type: 'shape', shape: 'crown' });
+    } else {
+      // Башня над широким каменным подиумом на весь квартал (подиум — отдельное здание, башня идёт сквозь него)
+      this.addBuilding({ x: cx, z: cz, w: lot - 8, d: lot - 8, h: 36 + rnd() * 40, color: pick(ATLAS_STONE), glass: false, roof: null, seg: ATLAS_SEG }, rnd);
+      this.atlasTrunk(cx, cz, 44 + rnd() * 12, 44 + rnd() * 12, H, color(), rnd, true);
+    }
+  }
+
+  // Ствол гиганта: уступы ар-деко, плавное сужение «Футуры» или прямой ствол с ярусом; наверху — венец
+  // другого цвета или шпиль (у самых высоких), редко — иначе район пестрит. top — можно ли ему венец (в связке — только высокому),
+  // y0 — основание (у громады на опорах), h — высота самого ствола
+  atlasTrunk(x, z, w, d, h, color, rnd, top, y0 = 0) {
+    const st = rnd();
+    let tiers = null;
+    if (st < 0.38) {
+      const j = () => (rnd() - 0.5) * 0.06;
+      tiers = [{ at: h * (0.56 + j()), k: 0.88 }, { at: h * (0.74 + j()), k: 0.74 }, { at: h * (0.88 + j()), k: 0.58 }];
+    } else if (st < 0.7) tiers = [{ at: h * 0.42, k: 0.94 }, { at: h * 0.6, k: 0.85 }, { at: h * 0.76, k: 0.72 }, { at: h * 0.9, k: 0.55 }];
+    else if (h > 300) tiers = [{ at: h * (0.8 + rnd() * 0.1), k: 0.82 }];
+    const b = this.addBuilding({ x, z, w, d, h, y0, color, glass: ATLAS_GLASS.includes(color), tiers, roof: null, seg: ATLAS_SEG }, rnd);
+    if (!top) return b;
+    const k = tiers ? tiers[tiers.length - 1].k : 1, top0 = y0 + h;
+    if (top0 > 650 && rnd() < 0.4) {
+      // Шпиль: четыре сужающиеся секции, 60–150 м
+      const sx = Math.min(w, d) * k * 0.22, sh = 15 + rnd() * 22;
+      for (let s = 0; s < 4; s++) this.addSeg(b, { x, z, w: sx * (1 - s * 0.2), d: sx * (1 - s * 0.2), y0: top0 + s * sh, h: sh, type: 'concrete' });
+    } else if (rnd() < 0.3) {
+      // Венец другого цвета: золото, патина, бронза — силуэт читается издалека
+      const cc = new THREE.Color(CROWN_PALETTE[Math.floor(rnd() * CROWN_PALETTE.length)]);
+      const cw = w * k * 0.7, cd = d * k * 0.7, ch = 14 + rnd() * 18;
+      this.addSeg(b, { x, z, w: cw, d: cd, y0: top0, h: ch, type: 'concrete' }).color = cc;
+      if (rnd() < 0.5) this.addSeg(b, { x, z, w: cw * 0.55, d: cd * 0.55, y0: top0 + ch, h: ch * 0.8, type: 'concrete' }).color = cc;
+    }
+    return b;
+  }
+
+  trunkTop(b) {
+    const s = this.segs[b.segs[b.segs.length - 1]];
+    return s.y0 + s.h;
+  }
+
+  // ================================================================ Флорида
+  // Полоса у моря к югу от реки — как Майами-Бич (23 декабря, по просьбе автора). Первый ряд у набережной —
+  // пастельные отели ар-деко в 3–6 этажей: белые «брови» над окнами, пилон-вывеска над входом, неон ночью.
+  // За ними — белые кондо-башни с балконами, как вдоль Коллинз-авеню, дальше — дома средней высоты и
+  // переход к гигантам
+  fillFlorida(list, rnd) {
+    for (const [bx, bz] of list) {
+      const dx = EAST - (bx + CITY.block / 2);
+      if (dx < 200) this.floridaDeco(bx, bz, rnd);
+      else if (dx < 480) this.floridaCondo(bx, bz, rnd);
+      else this.floridaMid(bx, bz, rnd);
+    }
+  }
+
+  // Отель ар-деко: корпус, над входом — пилон выше крыши, на фасаде — белые полки-«брови» над окнами,
+  // на крыше — ступенчатый парапет. Брови и пилон — отдельное здание на связях: подбит низ — падают и они
+  floridaHotel(x, z, w, d, h, face, rnd) {
+    const pick = (a) => a[Math.floor(rnd() * a.length)];
+    const color = pick(FL_PASTEL);
+    const b = this.addBuilding({ x, z, w, d, h, color, glass: false, roof: null, seg: 6 }, rnd);
+    const trim = this.newBuilding({ kind: 'building', x, z, color: rnd() < 0.7 ? 0xf7f5ef : pick(FL_PASTEL), glass: false });
+    trim.shaped = true;   // без деталей на крыше
+    b.links = [];
+    // Брови: тонкие полки по фасаду к морю на каждом этаже, кроме первого
+    const fx = x + face * (w / 2 + 0.6);
+    for (let y = 6.6; y < h - 1; y += 3.4) b.links.push(this.addSeg(trim, { x: fx, z, w: 1.4, d: d * 0.92, y0: y, h: 0.35, type: 'concrete' }));
+    // Пилон над входом: узкий, на метры выше крыши; рядом — ступенчатый парапет
+    const ph = h + 4 + rnd() * 6;
+    b.links.push(this.addSeg(trim, { x: x + face * (w / 2 + 0.9), z, w: 1.8, d: 3.2 + rnd() * 1.5, y0: 3.2, h: ph - 3.2, type: 'concrete' }));
+    b.links.push(this.addSeg(trim, { x, z, w: w * 0.5, d: d * 0.4, y0: h, h: 1.8 + rnd() * 1.5, type: 'concrete' }));
+    return b;
+  }
+
+  // Первый ряд у набережной: по три отеля вдоль улицы на обе стороны квартала, фасадами наружу
+  floridaDeco(bx, bz, rnd) {
+    const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2;
+    for (const face of [1, -1]) {
+      const n = 3, cell = lot / n;
+      for (let i = 0; i < n; i++) {
+        if (rnd() < 0.06) continue;
+        const w = 22 + rnd() * 10, d = cell - 3 - rnd() * 4, h = 3.6 * (3 + Math.floor(rnd() * 4)) + 1.2;
+        const x = bx + CITY.block / 2 + face * (lot / 2 - w / 2), z = bz + margin + cell * (i + 0.5);
+        this.floridaHotel(x, z, w, d, h, face, rnd);
+      }
+    }
+  }
+
+  // Кондо-башни: белые пластины длинной стороной к морю, на подиуме-парковке; иногда круглая стеклянная башня
+  floridaCondo(bx, bz, rnd) {
+    const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2;
+    const cx = bx + CITY.block / 2, cz = bz + CITY.block / 2, pick = (a) => a[Math.floor(rnd() * a.length)];
+    const H = lerp(70, 210, smoothstep(250, 480, EAST - cx)) * (0.7 + rnd() * 0.6);
+    this.addBuilding({ x: cx, z: cz, w: lot - 6, d: lot - 6, h: 8 + rnd() * 5, color: pick(FL_PASTEL), glass: false, roof: null }, rnd);
+    if (rnd() < 0.2) {
+      const D = 34 + rnd() * 8, b = this.newBuilding({ kind: 'building', x: cx, z: cz, color: pick(FL_GLASS), glass: true });
+      b.shaped = true;
+      const n = Math.max(3, Math.round(H / CITY.segment)), sh = H / n;
+      for (let k = 0; k < n; k++) this.addSeg(b, { x: cx, z: cz, w: D, d: D, y0: 2 + k * sh, h: sh, type: 'shape', shape: 'round' });
+      this.addSeg(b, { x: cx, z: cz, w: D * 0.9, d: D * 0.9, y0: 2 + H, h: 10, type: 'shape', shape: 'crown' });
+      return;
+    }
+    const two = rnd() < 0.4, w = 20 + rnd() * 8;
+    for (let i = 0; i < (two ? 2 : 1); i++) {
+      const d = two ? lot / 2 - 8 : 44 + rnd() * 16, z = two ? cz + (i ? 1 : -1) * lot / 4 : cz;
+      const color = rnd() < 0.8 ? pick(FL_WHITE) : pick(FL_GLASS), h = H * (i ? 0.7 + rnd() * 0.3 : 1);
+      const b = this.addBuilding({ x: cx + (rnd() - 0.5) * 8, z, w, d, h, color, glass: FL_GLASS.includes(color), step: { at: h * 0.9, k: 0.82 }, roof: null }, rnd);
+      // Наверху — белый венец-козырёк
+      const top = this.segs[b.segs[b.segs.length - 1]];
+      this.addSeg(b, { x: top.x, z: top.z, w: top.w + 2, d: top.d + 2, y0: h, h: 1.2, type: 'concrete' }).color = new THREE.Color(0xf7f5ef);
+    }
+  }
+
+  // Глубже от моря: средние дома 20–80 м — пастель, белый камень и бирюзовое стекло, низкие лавки
+  floridaMid(bx, bz, rnd) {
+    const margin = CITY.road / 2 + CITY.sidewalk, lot = CITY.block - margin * 2, pick = (a) => a[Math.floor(rnd() * a.length)];
+    const n = 2;
+    const cell = lot / n;
+    for (let a = 0; a < n; a++) for (let c = 0; c < n; c++) {
+      if (rnd() < 0.1) continue;
+      const x = bx + margin + cell * (a + 0.5), z = bz + margin + cell * (c + 0.5);
+      const w = cell - 6 - rnd() * 8, d = cell - 6 - rnd() * 8, r = rnd();
+      const h = r < 0.3 ? 8 + rnd() * 8 : 20 + rnd() * 60;
+      const color = r < 0.3 || rnd() < 0.4 ? pick(FL_PASTEL) : rnd() < 0.6 ? pick(FL_WHITE) : pick(FL_GLASS);
+      this.addBuilding({ x, z, w, d, h, color, glass: FL_GLASS.includes(color), step: h > 40 && rnd() < 0.4 ? { at: h * 0.8, k: 0.8 } : null, roof: h < 30 && rnd() < 0.5 ? 'box' : null }, rnd);
     }
   }
 
@@ -396,7 +675,7 @@ export class City {
   }
 
   generateHarbor(rnd) {
-    for (let j = 2; j < CITY.grid - 2; j += 5) {
+    for (let j = CORE_OFF + 2; j < CORE_OFF + CORE_GRID - 2; j += 5) {
       const z = -HALF + j * CITY.block + CITY.block / 2;
       if (Math.abs(z - RIVER_Z) < 300 || (z > BEACH.minZ - 60 && z < BEACH.maxZ + 60)) continue;
       const len = 90 + rnd() * 60, x0 = QUAY_X - 2, parts = Math.ceil(len / 30);
@@ -571,7 +850,7 @@ export class City {
     const yb = p.y0 || 0;   // основание выше земли (башня на подиуме)
     // Нарезаем по высоте на секции; уступы сужают верхние ярусы
     const tiers = p.tiers || (p.step ? [p.step] : []);
-    const n = Math.max(1, Math.round(p.h / CITY.segment));
+    const n = Math.max(1, Math.round(p.h / (p.seg || CITY.segment)));
     const sh = p.h / n;
     for (let k = 0; k < n; k++) {
       const y0 = k * sh;
@@ -809,7 +1088,7 @@ export class City {
         put('board', top, new THREE.Matrix4().compose(_v.set(top.x, roofY, top.z), _q, new THREE.Vector3(len / 10, len / 10, 1)), AD[Math.floor(rnd() * AD.length)]);
       }
       // Неоновые вывески на фасаде у тротуара (чаще в старом городе и в центре)
-      const signs = !calm && rnd() < (old ? 0.45 : 0.12 + core * 0.25) ? 1 + Math.floor(rnd() * 2) : 0;
+      const signs = !calm && rnd() < (inFlorida(b.x, b.z) && H < 30 ? 0.8 : old ? 0.45 : 0.12 + core * 0.25) ? 1 + Math.floor(rnd() * 2) : 0;
       const base = this.segs[b.segs[0]];
       for (let i = 0; i < signs; i++) {
         const y = 4.5 + rnd() * Math.min(8, H - 7);

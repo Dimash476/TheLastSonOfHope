@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CITY } from '../config.js';
-import { HALF, BLOCK, blockAt } from './layout.js';
+import { HALF, BLOCK, blockAt, superAt } from './layout.js';
 
 // Живые сцены на улицах (только в Симуляторе, в городе): по одной за раз, в 200–550 м от героя,
 // раз в 1–2 минуты. Без меток и заданий: о сцене говорит радио, остальное видно в кадре.
@@ -81,7 +81,7 @@ export class Scenes {
       const x = player.pos.x + Math.cos(a) * r, z = player.pos.z + Math.sin(a) * r;
       if (Math.abs(x) > HALF - 60 || Math.abs(z) > HALF - 60) continue;
       const t = blockAt(x, z);
-      if (t === BLOCK.EMPTY || t === BLOCK.RIVER || t === BLOCK.MEGA) continue;
+      if (t === BLOCK.EMPTY || t === BLOCK.RIVER || t === BLOCK.MEGA || superAt(x, z)) continue;
       return [x, z];
     }
     return null;
