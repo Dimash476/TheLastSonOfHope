@@ -775,6 +775,8 @@ export class GameAudio {
     this.voices++;
     src.onended = () => { this.voices--; };
     src.buffer = brown ? this.brown : this.noise;
+    // Буфер шума — 3 с: без петли долгий рокот (обрушение, раскат) обрывался через 1–3 с
+    src.loop = true;
     src.playbackRate.value = 0.8 + Math.random() * 0.4;
     const f = ctx.createBiquadFilter();
     f.type = type; f.Q.value = q; f.frequency.setValueAtTime(freq, t);
@@ -903,11 +905,14 @@ export class GameAudio {
     if (!this.ctx) return;
     this.boom(k, pos);
     const o = this.out(pos);
+    // Огненный шар: глухой выдох пламени и низ, который держится, пока горит
+    this.noiseBurst({ dur: 1.2 + 0.8 * k, freq: 320, sweepTo: 90, gain: 0.7 * k, attack: 0.02, dest: o });
+    this.tone({ dur: 1.4 + k, from: 44, to: 20, gain: 0.6 * k, dest: o });
     // Треск огня и град обломков
     this.rattle(o, 'explosion', k * Math.sqrt(k));
   }
 
-  // Обрушение: гул, сотни камней щебня, иногда стон стальных конструкций
+  // Обрушение: гул, сотни камней щебня, треск плит, стон стальных конструкций. k — размер (0..1)
   crumble(k = 1, material = 'concrete', pos = null) {
     if (!this.ctx) return;
     // Много секций рушатся в один момент — звучит одно, но мощное обрушение
@@ -915,26 +920,60 @@ export class GameAudio {
     if (now - (this.lastCrumble || 0) < 0.15) return;
     this.lastCrumble = now;
     const o = this.out(pos);
-    const len = 2.2 + 3 * k;
-    this.impactLayer(o, 0.6 + 0.4 * k, 1.4);
-    this.noiseBurst({ dur: len, freq: 160, gain: 0.7 + 0.5 * k, attack: 0.25, brown: true, dest: o });
-    this.noiseBurst({ dur: len * 0.7, freq: 450, type: 'bandpass', q: 0.7, gain: 0.3 + 0.3 * k, attack: 0.15, dest: o }); // хруст середины
-    this.tone({ dur: 1.6 + k, from: 48, to: 26, gain: 0.45 * k, dest: o });
-    // Сотни камней щебня одним буфером: слабее обрушение — тише и короче
-    this.rattle(o, 'crumble', (0.5 + 0.6 * k) / 1.1 * Math.sqrt((40 + 140 * k) / 180), len);
-    if (k > 0.4 && Math.random() < 0.6) {
-      // Стон металла: низкий тон с медленным «плаванием»
-      const ctx = this.ctx, t = ctx.currentTime + 0.2;
-      const osc = ctx.createOscillator(); osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(75, t); osc.frequency.exponentialRampToValueAtTime(42, t + 1.8);
-      const lfo = ctx.createOscillator(); lfo.frequency.value = 5; const lg = ctx.createGain(); lg.gain.value = 3;
-      lfo.connect(lg).connect(osc.frequency);
-      const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
-      const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16 * k, t + 0.3); g.gain.exponentialRampToValueAtTime(0.0001, t + 2);
-      osc.connect(f).connect(g).connect(o);
-      osc.start(t); lfo.start(t); osc.stop(t + 2.1); lfo.stop(t + 2.1);
+    const len = 2.6 + 3.6 * k;
+    this.impactLayer(o, 0.75 + 0.5 * k, 1.6);
+    // Рокот: низ держит пол, пока камни сыплются
+    this.noiseBurst({ dur: len, freq: 150, gain: 0.9 + 0.6 * k, attack: 0.2, brown: true, dest: o });
+    this.noiseBurst({ dur: len * 0.7, freq: 450, type: 'bandpass', q: 0.7, gain: 0.35 + 0.35 * k, attack: 0.15, dest: o }); // хруст середины
+    this.tone({ dur: 2 + 1.4 * k, from: 50, to: 22, gain: 0.55 + 0.35 * k, dest: o });
+    // Треск плит: сухие щелчки ломающегося бетона в первые секунды
+    for (let i = 0, n = 2 + Math.round(4 * k); i < n; i++) {
+      this.noiseBurst({ dur: 0.04 + Math.random() * 0.06, freq: 1400 + Math.random() * 2600, type: 'bandpass', q: 1.4, gain: 0.3 + 0.35 * k, attack: 0.001, delay: Math.random() * 1.2, dest: o });
     }
+    // Сотни камней щебня одним буфером: слабее обрушение — тише и короче
+    this.rattle(o, 'crumble', (0.6 + 0.7 * k) / 1.1 * Math.sqrt((40 + 140 * k) / 180), len);
+    if (k > 0.3 && Math.random() < 0.85) this.steelGroan(o, 0.22 * k, 0.2);
     if (material === 'glass') this.glass(0.6 + 0.4 * k, pos);
+  }
+
+  // Стон стали: низкая пила медленно «плывёт» вниз сквозь резонанс
+  steelGroan(o, gain, delay = 0, from = 75, to = 42, dur = 2) {
+    const ctx = this.ctx, t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator(); osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(from, t); osc.frequency.exponentialRampToValueAtTime(to, t + dur * 0.9);
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 5; const lg = ctx.createGain(); lg.gain.value = 3;
+    lfo.connect(lg).connect(osc.frequency);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420; f.Q.value = 4;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.3); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(f).connect(g).connect(o);
+    osc.start(t); lfo.start(t); osc.stop(t + dur + 0.1); lfo.stop(t + dur + 0.1);
+  }
+
+  // Верх здания потерял опору: лопаются колонны, рвётся сталь — слышно раньше, чем он упадёт. k — от высоты
+  creak(k = 1, pos = null) {
+    if (!this.ctx || this.voices > MAX_VOICES - 30) return;
+    const now = this.ctx.currentTime;
+    if (now - (this.lastCreak || 0) < 0.3) return;
+    this.lastCreak = now;
+    const o = this.out(pos);
+    for (let i = 0, n = 3 + Math.round(3 * k), t = 0; i < n; i++, t += 0.07 + Math.random() * 0.14) {
+      this.noiseBurst({ dur: 0.07, freq: 500 + Math.random() * 900, type: 'bandpass', q: 2, gain: 0.35 + 0.3 * k, attack: 0.001, delay: t, dest: o });
+    }
+    this.tone({ dur: 1.6, from: 46, to: 26, gain: 0.45 * k, dest: o });
+    this.steelGroan(o, 0.18 + 0.12 * k, 0.05, 92, 36, 2.6);
+  }
+
+  // Глыба упала на землю: глухой удар и хруст. Часто подряд и издалека не звучит
+  debrisLand(size, speed, pos) {
+    if (!this.ctx || !this.listener || this.voices > MAX_VOICES - 40) return;
+    const now = this.ctx.currentTime;
+    if (now - (this.lastLand || 0) < 0.06 || pos.distanceTo(this.listener) > 450) return;
+    this.lastLand = now;
+    const k = Math.min(1, size / 3.5) * Math.min(1, speed / 40);
+    const o = this.out(pos);
+    this.tone({ dur: 0.25 + 0.3 * k, from: 70 + 40 * (1 - k), to: 30, gain: 0.15 + 0.5 * k, dest: o });
+    this.noiseBurst({ dur: 0.12 + 0.15 * k, freq: 380, type: 'bandpass', q: 0.9, gain: 0.1 + 0.45 * k, attack: 0.002, dest: o });
+    if (k > 0.4) this.rattle(o, 'concrete', 0.5 * k);
   }
 
   whoosh(k = 1) {

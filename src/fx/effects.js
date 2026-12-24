@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { MACH } from '../config.js';
 import { smoothstep, clamp } from '../utils.js';
 
+const _Z = new THREE.Vector3(0, 0, 1);
+
 // Визуальные эффекты: ударные волны, конус звукового барьера, линии скорости,
 // тряска камеры, кратеры, вспышки света.
 export class Effects {
@@ -14,6 +16,10 @@ export class Effects {
     this.impactCenter = new THREE.Vector2(0.5, 0.5);
     this.screenFlash = 0;
     this.fovKick = 0;
+    // Кадр удара (читает пост-обработка): 2 — чёрно-белый негатив, 1 — цветной, 0 — нет
+    this.frame = 0;
+    this.frameN = 0;
+    this.frameAt = -1e9;
     this.chargeK = 0;
     this.shakeOffset = new THREE.Vector3();
     this.time = 0;
@@ -46,6 +52,41 @@ export class Effects {
     this.ringMat = new THREE.MeshBasicMaterial({
       color: 0xffffff, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
     });
+
+    // ---------- Волны искажения ----------
+    // Сжатый воздух удара — прозрачные кольца и оболочки в самом мире, за которыми картинка плывёт.
+    // Рисуются отдельно, в текстуру сдвигов (AirPass в main.js), её читает пост-обработка. Камера всегда
+    // снаружи волны: размер — не больше доли расстояния до неё, так волна занимает часть кадра вокруг
+    // кулака, а не пульсирует на весь экран
+    this.airScene = new THREE.Scene();
+    this.airs = [];
+    this.airTorus = new THREE.TorusGeometry(1, 0.18, 12, 72);
+    this.airMat = new THREE.ShaderMaterial({
+      uniforms: { uAmp: { value: 0 }, uAspect: { value: 1 } },
+      vertexShader: /* glsl */`
+        varying vec3 vN; varying float vD;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vD = -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */`
+        uniform float uAmp, uAspect;
+        varying vec3 vN; varying float vD;
+        void main() {
+          // Сдвиг — по нормали: кромка оболочки и трубка кольца работают как линза из плотного воздуха
+          vec3 n = normalize(vN);
+          float k = uAmp * smoothstep(1.5, 5.0, vD);
+          gl_FragColor = vec4(n.x * k / uAspect, n.y * k, 0.0, 1.0);
+        }`,
+      transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    // Невидимое кольцо держит программу шейдера собранной (как warmup ниже)
+    const keepAir = new THREE.Mesh(this.airTorus, this.airMat);
+    keepAir.frustumCulled = false;
+    keepAir.position.set(0, -1e4, 0);
+    this.airScene.add(keepAir);
 
     // ---------- Конус звукового барьера ----------
     const coneGeo = new THREE.ConeGeometry(1, 1, 48, 8, true);
@@ -249,6 +290,31 @@ export class Effects {
     this.fovKick = Math.max(this.fovKick, fov);
   }
 
+  // Волна искажения в мире. type: 'ring' — кольцо поперёк dir, уходит по dir со скоростью speed;
+  // 'shell' — оболочка давления шаром; 'flat' — приплюснутое кольцо по земле. radius — до какого
+  // размера дорастает за life с, amp — сила сдвига (доля высоты экрана)
+  air(pos, { type = 'ring', dir = null, radius = 40, life = 0.6, speed = 0, amp = 0.012 } = {}) {
+    const mat = this.airMat.clone();
+    const mesh = new THREE.Mesh(type === 'shell' ? this.sphereGeo : this.airTorus, mat);
+    mesh.position.copy(pos);
+    if (type === 'flat') mesh.rotation.x = -Math.PI / 2;
+    else if (dir) mesh.quaternion.setFromUnitVectors(_Z, dir);
+    mesh.scale.setScalar(0.01);
+    this.airScene.add(mesh);
+    this.airs.push({ mesh, t: 0, life, radius, amp, flat: type === 'flat', fit: type === 'shell' ? 0.4 : type === 'flat' ? 0.7 : 0.45, dir: dir && dir.clone(), speed });
+  }
+
+  get airOn() { return this.airs.length > 0; }
+
+  // Кадр удара, как в комиксе: два кадра картинка — жёсткий чёрно-белый негатив, третий — цветной.
+  // Не чаще раза в 0,4 с
+  impactFrame() {
+    const now = performance.now();
+    if (now - this.frameAt < 400) return;
+    this.frameAt = now;
+    this.frameN = 3;
+  }
+
   setCharge(pos, k) {
     this.glow.position.copy(pos);
     this.glow.material.opacity = k * 0.9;
@@ -265,6 +331,28 @@ export class Effects {
     if (!Number.isFinite(this.impact)) this.impact = 0;
     if (!Number.isFinite(this.screenFlash)) this.screenFlash = 0;
     if (!Number.isFinite(this.fovKick)) this.fovKick = 0;
+    this.frame = this.frameN > 1 ? 2 : this.frameN;
+    if (this.frameN > 0) this.frameN--;
+    // Волны искажения растут и гаснут в настоящем времени: при замедлении не висят в кадре
+    for (let i = this.airs.length - 1; i >= 0; i--) {
+      const a = this.airs[i];
+      a.t += realDt;
+      const t = a.t / a.life;
+      if (!(t < 1)) {
+        this.airScene.remove(a.mesh);
+        a.mesh.material.dispose();
+        this.airs.splice(i, 1);
+        continue;
+      }
+      if (a.speed > 0) a.mesh.position.addScaledVector(a.dir, a.speed * realDt * (1 - t * 0.7));
+      // Камера всегда снаружи: летящее на неё кольцо по пути сжимается и проходит мимо
+      const r = a.radius * (0.06 + 0.94 * (1 - Math.pow(1 - t, 2.4)));
+      const rr = Math.max(0.01, Math.min(r, a.fit * a.mesh.position.distanceTo(this.camera.position)));
+      if (a.flat) a.mesh.scale.set(rr, rr, rr * 0.3); else a.mesh.scale.setScalar(rr);
+      const u = a.mesh.material.uniforms;
+      u.uAmp.value = a.amp * smoothstep(0, 0.06, t) * Math.pow(1 - t, 1.6);
+      u.uAspect.value = this.camera.aspect;
+    }
 
     // Волны
     for (let i = this.waves.length - 1; i >= 0; i--) {
@@ -356,6 +444,9 @@ export class Effects {
   clear() {
     for (const w of this.waves) { this.scene.remove(w.mesh); w.mesh.material.dispose(); }
     this.waves.length = 0;
+    for (const a of this.airs) { this.airScene.remove(a.mesh); a.mesh.material.dispose(); }
+    this.airs.length = 0;
+    this.frame = this.frameN = 0;
     this.clearCraters();
   }
 }

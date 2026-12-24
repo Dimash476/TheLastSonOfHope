@@ -50,6 +50,10 @@ const FILM_DIST = 2.0;         // м: от камеры до героя
 const KINDS = ['straight', 'hook', 'straight', 'back', 'shoulder'];
 // Узор направлений: удары идут то вправо-вверх, то влево — серия не летит по прямой
 const PATTERN = [[0.5, 0.35], [-0.6, 0.2], [0.3, 0.7], [-0.4, -0.15], [0.6, 0.4]];
+// Удар с клавишей (бой титанов): резко и зло, без долгой вязкости. Замах на треть короче обычного,
+// стоп-кадр жёсткий, кулак давит недолго, а после — меньше чем за полсекунды полная скорость: ~1 с
+// замедления на удар (было ~2,5 с — «медленно»; потом 0,7 с — «слишком быстро»)
+const TITAN_TIME = { coil: 0.68, drive: 0.09, slow: 0.26, stop: 0.13, stopFinal: 0.2, push: 0.09, window: 0.42, ramp: 0.45 };
 // Как разыгрывается удар: замах и ход кулака, как вязнет время на замахе, сколько кулак давит цель,
 // как далеко её уносит, куда она сгибается (тело, челюсть, бок) и откуда снимает камера.
 // Камера: a вбок, b вверх, c вперёд к цели; arc — дуга, которую она проходит за замах
@@ -286,7 +290,7 @@ export class Chain {
     // Ждёт дольше, чем нужно: нажать можно спокойно, удар сам дождётся, пока цель отлетит
     this.windowLen = this.film ? 2.2 : lerp(1.8, 1.4, Math.min(1, (this.n - 1) / (MAX_HITS - 1)));
     this.windowT = 0;
-    this.inv.timeScale = this.film ? 1 : 0.16;
+    this.inv.timeScale = this.film ? 1 : this.titan ? TITAN_TIME.window : 0.16;
   }
 
   // Цель врезалась и лежит: добить можно, но окно уже не продлевается
@@ -315,6 +319,7 @@ export class Chain {
     this.queued = false;
     this.heavyC = 0;
     this.film = false;
+    this.titan = false;
     I.timeScale = 1;
     if (P.driven === this.driven) P.driven = null;
     P.lockDir = null;
@@ -346,7 +351,10 @@ export class Chain {
       this.windowT += realDt;
       // После стоп-кадра время оживает постепенно: успеваешь увидеть, как цель уносит
       if (!this.film) {
-        if (I.slowT <= 0) I.timeScale = lerp(0.16, 0.5, smoothstep(0, 0.7, this.windowT));
+        if (I.slowT <= 0) {
+          I.timeScale = this.titan ? lerp(TITAN_TIME.window, 1, smoothstep(0, TITAN_TIME.ramp, this.windowT))
+            : lerp(0.16, 0.5, smoothstep(0, 0.7, this.windowT));
+        }
         if (this.windowT > 0.75) this.clearShot();
       }
       // Он уже решил идти наверх: следующего удара не будет, иначе подъём можно пропустить совсем
@@ -416,9 +424,16 @@ export class Chain {
     // Цель уходит туда, куда идёт сам кулак, взгляд только чуть доворачивает
     if (this.film) this.aim.lerp(_d, 0.65).normalize();
     this.kind = this.film ? 'straight' : this.pickKind(d);
+    // Удар с клавишей (A/D, S, Пробел, C, Shift) — бой титанов: волна и тяжесть поверх (BattleFX.titanHit).
+    // Чистая ЛКМ сюда не попадает никогда
+    this.titan = !this.film && !!(K.x || K.y || K.z < 0 || this.kind === 'shoulder');
     const St = STAGE[this.kind];
     this.coilLen = !this.big ? 0.2 : this.sup ? lerp(0.62, 0.95, this.heavyC) : this.final ? 0.68 : St.coil;
     this.driveLen = this.big ? St.drive : 0.09;
+    if (this.titan && !this.sup) {
+      this.coilLen *= TITAN_TIME.coil;
+      this.driveLen = Math.min(this.driveLen, TITAN_TIME.drive);
+    }
     // Руки строго по очереди: левая, правая, левая. Счёт общий с обычными ударами героя.
     // Только боковой с A/D бьёт той рукой, которая гонит цель в эту сторону: вправо её гонит левая.
     // Рука засчитывается, только когда удар виден (commitSide): оборванный на подлёте не сбивает очередь
@@ -449,11 +464,11 @@ export class Chain {
       this.boomed = false;
       this.swung = false;
       P.poseQ = P.quat.clone();
-      I.timeScale = St.slow;
+      I.timeScale = this.titan ? 0.55 : St.slow;
       if (this.big) this.startShot();
     } else {
-      this.left = clamp(d / 900, 0.28, 0.5);
-      I.timeScale = 0.85;
+      this.left = this.titan ? clamp(d / 1400, 0.18, 0.34) : clamp(d / 900, 0.28, 0.5);
+      I.timeScale = this.titan ? 1 : 0.85;
     }
     I.fx.chainRush(I.heroC, _d);
   }
@@ -645,7 +660,7 @@ export class Chain {
     const I = this.inv, P = I.player, kin = this.kin;
     this.phase = 'coil';
     this.left = this.coilLen;
-    I.timeScale = !this.big ? 0.4 : this.sup ? 0.12 : STAGE[this.kind].slow;
+    I.timeScale = !this.big ? 0.4 : this.sup ? 0.12 : this.titan ? TITAN_TIME.slow : STAGE[this.kind].slow;
     if (!this.fresh) kin.vel.multiplyScalar(0.15);
     P.boosting = false;
     P.poseQ = P.quat.clone();
@@ -757,18 +772,22 @@ export class Chain {
     this.phase = 'push';
     // Вся тяжесть удара — в BattleFX; никакой тряски, только хит-стоп и объектив
     if (this.dead && kin.kind === 'general') P.hitstop = Math.max(P.hitstop, 0.42);
-    else I.fx.chainHit(point, dir, shoulder || this.sup ? Math.max(this.n, 5) : this.n, this.final || this.dead, kin);
+    else I.fx.chainHit(point, dir, shoulder || this.sup ? Math.max(this.n, 5) : this.n, this.final || this.dead, kin, this.titan);
     if (this.sup && !this.dead) I.fx.superHit(point, dir, c, kin);
     else if (shoulder || this.sup) {
       I.fx.airRing(point, dir, 40, 0.6, 0.55);
-      I.fx.play('bigBoom', { gain: 0.8 });
+      if (!this.titan) I.fx.play('bigBoom', { gain: 0.8 });
     }
+    if (this.titan && !this.sup && !this.dead) P.hitstop = Math.min(P.hitstop, this.final ? TITAN_TIME.stopFinal : TITAN_TIME.stop);
+    if (this.titan && !this.dead) I.fx.titanHit(point, dir, this.kind, this.big ? 1 : 0.5);
     // Одним кадром: удар без стоп-кадра, только короткая запинка. Камеру разворачивает вслед за ударом
     if (this.film) {
       P.hitstop = Math.min(P.hitstop, this.final ? 0.08 : 0.045);
       this.whip = this.camSide * 0.42;
     }
-    this.pushLen = this.left = this.film ? P.hitstop + 0.03 : P.hitstop + (!this.big ? (shoulder ? 0.02 : 0.06) : this.final || this.dead ? 0.42 : this.sup ? 0.36 : St.push);
+    const titanPush = this.titan && !this.sup && !this.dead;
+    this.pushLen = this.left = this.film ? P.hitstop + 0.03
+      : P.hitstop + (!this.big ? (shoulder ? 0.02 : 0.06) : titanPush ? (shoulder ? 0.02 : this.final ? 0.14 : TITAN_TIME.push) : this.final || this.dead ? 0.42 : this.sup ? 0.36 : St.push);
   }
 
   // Он успел. Первый удар разбился о него: серии не будет
@@ -803,7 +822,7 @@ export class Chain {
     this.phase = 'plow';
     this.left = this.pushLen = this.big ? 0.62 : 0.26;
     this.plowV = 170;
-    I.timeScale = 0.45;
+    I.timeScale = this.titan ? 0.8 : 0.45;
     kin.poseQ = kin.quat.clone();
     I.fx.play('rush');
     I.fx.cineFor(1.4);
@@ -853,8 +872,9 @@ export class Chain {
     P.vel.copy(dir).multiplyScalar(this.film ? 150 : 12);
     this.relT = 0;
     reelHit(kin.reel, 0.5, kin.reel.kind);
-    I.fx.chainRelease(kin.c, dir, this.n, this.final || this.dead, kin);
+    I.fx.chainRelease(kin.c, dir, this.n, this.final || this.dead, kin, this.titan);
     if (this.sup) I.fx.superRelease(kin.c, dir, c, kin);
+    if (this.titan && !this.dead) I.fx.titanRelease(kin.c, dir, kin, this.big ? 1 : 0.5);
     this.heavyC = 0;
     if (this.dead || this.final) {
       // Финальный удар: большой разгон и долгий кадр

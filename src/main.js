@@ -4,6 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 
 import { createInputState, KeyboardMouseSource, HandSource, endFrame } from './input.js';
@@ -208,34 +209,87 @@ composer.addPass(bloom);
 const godRays = createGodRaysPass();
 composer.addPass(godRays);
 // Эффект удара и скорости: радиальное размытие, цветовой сдвиг, вспышка, виньетка
+// Волны искажения от ударов (effects.airScene) — сдвиги картинки в своей текстуре в половину разрешения
+const airRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const impactPass = new ShaderPass({
   uniforms: {
     tDiffuse: { value: null }, uImpact: { value: 0 }, uCenter: { value: new THREE.Vector2(0.5, 0.5) },
     uSpeed: { value: 0 }, uFlash: { value: 0 }, uCharge: { value: 0 }, uSlow: { value: 0 },
+    tAir: { value: null }, uAir: { value: 0 }, uFrame: { value: 0 },
   },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uImpact, uSpeed, uFlash, uCharge, uSlow; uniform vec2 uCenter; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse, tAir; uniform float uImpact, uSpeed, uFlash, uCharge, uSlow, uAir, uFrame; uniform vec2 uCenter; varying vec2 vUv;
     void main() {
-      vec4 base = texture2D(tDiffuse, vUv);
-      vec2 dir = vUv - uCenter;
+      // Волна удара в самом мире: за кромкой сжатого воздуха картинка сдвигается
+      vec2 air = uAir > 0.5 ? texture2D(tAir, vUv).xy : vec2(0.0);
+      vec2 uv = vUv - air;
+      vec4 base = texture2D(tDiffuse, uv);
+      vec2 dir = uv - uCenter;
       float blur = uImpact * 0.06 + uSpeed * 0.035 * length(vUv - 0.5);
       vec3 col = base.rgb;
       if (blur > 0.0008) {
         vec3 acc = vec3(0.0);
-        for (int i = 0; i < 10; i++) acc += texture2D(tDiffuse, vUv - dir * blur * (float(i) / 9.0)).rgb;
+        for (int i = 0; i < 10; i++) acc += texture2D(tDiffuse, uv - dir * blur * (float(i) / 9.0)).rgb;
         col = acc / 10.0;
         float ca = uImpact * 0.012;
-        col.r = mix(col.r, texture2D(tDiffuse, vUv + dir * ca).r, 0.7);
-        col.b = mix(col.b, texture2D(tDiffuse, vUv - dir * ca).b, 0.7);
+        col.r = mix(col.r, texture2D(tDiffuse, uv + dir * ca).r, 0.7);
+        col.b = mix(col.b, texture2D(tDiffuse, uv - dir * ca).b, 0.7);
+      }
+      // На кромке волны — лёгкая радуга и чуть светлее, как дрожащий воздух
+      float airK = length(air);
+      if (airK > 1e-4) {
+        col.r = mix(col.r, texture2D(tDiffuse, uv - air * 0.5).r, 0.6);
+        col.b = mix(col.b, texture2D(tDiffuse, uv + air * 0.5).b, 0.6);
+        col *= 1.0 + airK * 5.0;
       }
       float r = length((vUv - 0.5) * vec2(1.6, 1.0));
       col *= 1.0 - (uSpeed * 0.45 + uImpact * 0.25 + uCharge * 0.4 + uSlow * 0.5) * smoothstep(0.35, 1.0, r);
       // Время вязнет: цвет уходит и холодеет, остаётся только сам удар
       col = mix(col, dot(col, vec3(0.3, 0.59, 0.11)) * vec3(0.93, 0.98, 1.08), uSlow * 0.38);
       col += uFlash * vec3(1.0, 0.96, 0.9);
+      // Кадр удара: два кадра — жёсткий чёрно-белый негатив, третий — цветной негатив.
+      // Середина — средняя яркость кадра (по сетке 5×4): и днём, и в дыму пополам светлого и тёмного
+      if (uFrame > 0.5) {
+        vec3 c = col * 0.5 / (1.0 + col * 0.5);
+        float m = 0.0;
+        for (int i = 0; i < 5; i++) for (int j = 0; j < 4; j++) {
+          vec3 s = texture2D(tDiffuse, vec2((float(i) + 0.5) / 5.0, (float(j) + 0.5) / 4.0)).rgb;
+          m += dot(s * 0.5 / (1.0 + s * 0.5), vec3(0.2126, 0.7152, 0.0722));
+        }
+        m = max(m / 20.0, 0.03);
+        if (uFrame > 1.5) col = vec3(1.0 - smoothstep(m * 0.85, m * 1.1, dot(c, vec3(0.2126, 0.7152, 0.0722)))) * 9.0;
+        else {
+          vec3 n = clamp(m + 1.25 * (m - c), 0.0, 0.97);
+          col = mix(col, 2.0 * n / (1.0 - n), 0.85);
+        }
+      }
       gl_FragColor = vec4(col, base.a);
     }`,
 });
+// Рисует волны искажения в airRT перед impactPass. Пока волн нет — ничего (кроме первого кадра: собрать шейдер)
+// ShaderPass копирует uniforms, а текстуру цели рендера скопировать нельзя (стала бы null) — даём её после
+impactPass.uniforms.tAir.value = airRT.texture;
+const _clearColor = new THREE.Color();
+class AirPass extends Pass {
+  constructor() { super(); this.needsSwap = false; this.warm = true; }
+  setSize(w, h) { airRT.setSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2))); }
+  render(renderer) {
+    const on = effects.airOn;
+    impactPass.uniforms.uAir.value = on ? 1 : 0;
+    if (!on && !this.warm) return;
+    this.warm = false;
+    const air = effects.airScene, was = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
+    renderer.getClearColor(_clearColor);
+    air.position.copy(scene.position);   // плавающее начало: волны сдвигаются вместе с миром
+    renderer.setRenderTarget(airRT);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    renderer.render(air, camera);
+    renderer.setRenderTarget(was);
+    renderer.setClearColor(_clearColor, alpha);
+  }
+}
+composer.addPass(new AirPass());
 composer.addPass(impactPass);
 composer.addPass(new OutputPass());
 // Цветокоррекция по времени суток и зерно — в самом конце
@@ -305,6 +359,7 @@ blackHole.world = whiteHole.world = world;
 world.soundscape = soundscape;
 city.onImpact = (p, r, f) => world.impact(p, r, f);
 debris.onImpact = (p, r, f) => world.impact(p, r, f);
+debris.onLand = (p, r, v) => audio.debrisLand(r, v, p);
 const player = new Player(scene, world);
 const camRig = new ThirdPersonCamera(camera);
 const battle = new BossBattle(scene, world, player, hud, camera);
@@ -971,6 +1026,7 @@ function step(dt, active) {
   impactPass.uniforms.uImpact.value = effects.impact;
   impactPass.uniforms.uCenter.value.copy(effects.impactCenter);
   impactPass.uniforms.uFlash.value = effects.screenFlash;
+  impactPass.uniforms.uFrame.value = effects.frame;
   impactPass.uniforms.uCharge.value = effects.chargeK;
   impactPass.uniforms.uSlow.value = invasion.active ? invasion.fx.slowK : 0;
   impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6);

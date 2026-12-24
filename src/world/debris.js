@@ -86,6 +86,7 @@ export class Debris {
     this.floorY = new Float32Array(N);
     this.thrown = new Uint8Array(N);     // брошен игроком — бьёт здания сильнее
     this.soft = new Uint8Array(N);       // лёгкий лист (обшивка корабля): падает и отскакивает, но домов не ломает
+    this.gen = new Uint8Array(N);        // поколение обрушения, из которого кусок (city.fallGen): со 2-го домов не ломает
     this.state = new Uint8Array(N);
     this.next = 0;
     this.high = 0;
@@ -95,6 +96,7 @@ export class Debris {
 
     this.city = null;     // задаётся снаружи (для столкновений со зданиями)
     this.onImpact = null; // (point, radius, force) — сбивает людей и машины
+    this.onLand = null;   // (point, radius, speed) — крупный кусок ударился о землю: звук
 
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -127,6 +129,7 @@ export class Debris {
     this.rest[i] = 0;
     this.thrown[i] = 0;
     this.soft[i] = 0;
+    this.gen[i] = this.city?.fallGen || 0;
     this.state[i] = S_FLY;
 
     if (this.glass) this._c.copy(color).multiplyScalar(0.9 + Math.random() * 0.2);
@@ -319,10 +322,14 @@ export class Debris {
     }
     // Тяжёлый быстрый кусок повреждает здание
     const mass = this.size[i3] * this.size[i3 + 1] * this.size[i3 + 2];
-    if (speed > 35 && (mass > 3 || this.thrown[i]) && !this.soft[i]) {
+    if (speed > 35 && (mass > 3 || this.thrown[i]) && !this.soft[i] && (this.thrown[i] || city.canChain(this.gen[i]))) {
       const dir = new THREE.Vector3(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]).normalize();
       const dmg = Math.min(400, speed * Math.cbrt(mass) * (this.thrown[i] ? 3 : 0.6));
+      // Дом, сбитый обломком, — следующее поколение обрушения
+      const g0 = city.fallGen;
+      city.fallGen = this.gen[i] + 1;
       city.damage(s, dmg, this._p.clone(), dir, Math.min(40, speed * 0.3));
+      city.fallGen = g0;
       this.vel[i3] *= 0.5; this.vel[i3 + 1] *= 0.5; this.vel[i3 + 2] *= 0.5;
     }
     return landed;
@@ -363,6 +370,7 @@ export class Debris {
           if (this.vel[i3 + 1] < 0) this.vel[i3 + 1] *= -0.25;
           support = true;
           if (this.thrown[i] && impact > 30) this.onImpact?.(this._p.set(this.pos[i3], gy, this.pos[i3 + 2]), 6 + this.rad[i] * 2, impact * 0.5);
+          if (!this.glass && impact > 16 && this.rad[i] > 1.1) this.onLand?.(this._p.set(this.pos[i3], gy, this.pos[i3 + 2]), this.rad[i], impact);
         }
 
         if (support) {

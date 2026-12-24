@@ -44,6 +44,7 @@ const FUTURE_WHITE = [0xf0f2f2, 0xe4e8ea, 0xd8dcd8];
 const CAL_PALETTE = [0xf0e6d2, 0xe9d8bc, 0xf4efe6, 0xe2cfae, 0xd9c3a0, 0xeee2cc, 0xcfd8d6,
   0xf2c9a8, 0xeec1c0, 0xcfe3cf, 0xf3e2a6, 0xecc3a8, 0xd9cfe3, 0xe8d4e0];   // пастель: персик, розовый, мята, лимон, лаванда
 const CAL_ROOFS = [0xb5562e, 0xc0643a, 0xa94b2a, 0x9c4426, 0xb86a40];
+const FALL_CHAIN = 12;    // столько кусков в воздухе — и цепочка обрушений больше не ломает дома (city.canChain)
 
 const CELL = 50;  // ячейка пространственной сетки
 const CHUNK = 1600;  // участок, рисуемый одним вызовом на материал (крупнее — меньше вызовов)
@@ -55,6 +56,7 @@ const _c = new THREE.Color();
 const SMALL_ATTACH = new Set(['door', 'awning', 'cornice', 'fireescape', 'vent', 'ac', 'neonH']);
 const ROOF_ATTACH = new Set(['tank', 'antenna']); // мелочь на крышах: с высоты не видна
 const _v = new THREE.Vector3();
+const _c2 = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _qs = new THREE.Quaternion();
 const _ps = new THREE.Vector3();
@@ -75,6 +77,11 @@ export class City {
     this.runs = []; // целые части зданий, рисуются одним блоком, пока не повреждены
     this.gasSpots = [];
     this.falling = [];
+    // Поколение обрушения: 0 — от удара, 1 — дом сбит падающим соседом или обломком обрушения и т. д.
+    // Его получают падающие куски и обломки (debris.gen). Среди гигантов без предела цепочка шла бы
+    // через весь район: одна выбитая секция роняла 80+ домов за 13 с. Цепочка ломает дома два поколения
+    // и пока в воздухе меньше FALL_CHAIN кусков (canChain), дальше только выбивает окна
+    this.fallGen = 0;
     this.destroyed = 0;
     this.onDestroyed = null;
     this.onImpact = null; // (point, radius, force) — для машин, людей, фонарей
@@ -1027,12 +1034,20 @@ export class City {
     this.countBuilding(b);
     this.writeSeg(s);
     this.shatter([s], null, point, dir, force, 0);
-    this.fx.audio?.crumble(Math.min(1, (s.w * s.d * s.h) / 15000), b.glass ? 'glass' : 'concrete', point);
+    const big = Math.min(1, (s.w * s.d * s.h) / 15000);
+    // Из пробоины бьёт облако пыли по ходу удара и сыплется щебень
+    this.fx.dust.burst(point, Math.round(5 + 10 * big), { size: [6, 16 + 10 * big], speed: 10 + Math.min(force, 140) * 0.18, life: [2, 5], dir, color: 0xa89f92 });
+    this.fx.dust.burst(point, Math.round(2 + 4 * big), { size: [4, 10], speed: 3, life: [3, 6], gravity: 4, color: 0x8c8478 });
+    this.fx.audio?.crumble(big, b.glass ? 'glass' : 'concrete', point);
     this.onImpact?.(point, Math.max(s.w, s.d) * 0.8, force * 0.5);
 
     if (b.kind !== 'building') return;
     // Переход между башнями держится на обеих: рушится опора ниже него — падает и он
-    if (b.links) for (const ls of b.links) if (ls.alive && ls.y0 >= s.y0) this.startFall(this.buildings[ls.b], [ls], dir, force);
+    // Переход или громада на опорах: опора подбита ниже — падает и то, что на ней держалось, со всем, что выше
+    if (b.links) for (const ls of b.links) if (ls.alive && ls.y0 >= s.y0) {
+      const lb = this.buildings[ls.b];
+      this.startFall(lb, lb.segs.map((i) => this.segs[i]).filter((u) => u.alive && u.y0 >= ls.y0 - 0.01), dir, force);
+    }
     // Всё, что выше, теряет опору — падает целым куском
     const idx = b.segs.indexOf(s.index);
     const above = [];
@@ -1049,10 +1064,13 @@ export class City {
   shatter(segs, xf, point, dir, force, baseVel) {
     const b = this.buildings[segs[0].b];
     const coarse = segs.length > 6;
+    // Гигант рассыпается на немногие, но огромные глыбы: при обычной нарезке одна башня в 50 секций
+    // давала тысячи обломков, пул (7000) забивался, и их расчёт съедал 30+ мс кадра
+    const giant = b.giant, cap = giant ? 16 : 9;
     for (const s of segs) {
-      const nx = clamp(Math.round(s.w / 5), coarse ? 1 : 2, coarse ? 3 : 5);
-      const nz = clamp(Math.round(s.d / 5), coarse ? 1 : 2, coarse ? 3 : 5);
-      const ny = clamp(Math.round(s.h / 5), 1, coarse ? 2 : 3);
+      const nx = giant ? (s.w > 30 ? 2 : 1) : clamp(Math.round(s.w / 5), coarse ? 1 : 2, coarse ? 3 : 5);
+      const nz = giant ? (s.d > 30 ? 2 : 1) : clamp(Math.round(s.d / 5), coarse ? 1 : 2, coarse ? 3 : 5);
+      const ny = giant ? 1 : clamp(Math.round(s.h / 5), 1, coarse ? 2 : 3);
       const sx = s.w / nx, sy = s.h / ny, sz = s.d / nz;
       for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
         _v.set(s.x - s.w / 2 + sx * (i + 0.5), s.y0 + sy * (j + 0.5), s.z - s.d / 2 + sz * (k + 0.5));
@@ -1065,7 +1083,7 @@ export class City {
         this.fx.debris.spawn(
           _v.x, _v.y, _v.z,
           // Башня рассыпается на бетонные глыбы, а не на этажи целиком
-          Math.min(9, sx * (0.75 + Math.random() * 0.2)), Math.min(9, sy * (0.75 + Math.random() * 0.2)), Math.min(9, sz * (0.75 + Math.random() * 0.2)),
+          Math.min(cap, sx * (0.75 + Math.random() * 0.2)), Math.min(cap, sy * (0.75 + Math.random() * 0.2)), Math.min(cap, sz * (0.75 + Math.random() * 0.2)),
           dir.x * push * 0.7 + dx * rad + (Math.random() - 0.5) * 4,
           (baseVel || 0) * 0.3 + dir.y * push * 0.5 + dy * rad * 0.5 + Math.random() * 3,
           dir.z * push * 0.7 + dz * rad + (Math.random() - 0.5) * 4,
@@ -1074,7 +1092,7 @@ export class City {
       }
       // Плиты перекрытий и арматура
       if (s.type === 'building' && s.w > 6) {
-        const slabs = coarse ? 1 : 2;
+        const slabs = coarse || giant ? 1 : 2;
         for (let i = 0; i < slabs; i++) {
           _v.set(s.x + (Math.random() - 0.5) * s.w * 0.3, s.y0 + s.h * (i + 0.5) / slabs, s.z + (Math.random() - 0.5) * s.d * 0.3);
           if (xf) _v.applyMatrix4(xf);
@@ -1082,7 +1100,7 @@ export class City {
             dir.x * force * 0.3 + (Math.random() - 0.5) * 6, (baseVel || 0) * 0.3 + Math.random() * 3, dir.z * force * 0.3 + (Math.random() - 0.5) * 6,
             SLAB_COLOR, Math.random() * 0.3);
         }
-        const rods = coarse ? 2 : 5;
+        const rods = giant ? 1 : coarse ? 2 : 5;
         for (let i = 0; i < rods; i++) {
           _v.set(s.x + (Math.random() - 0.5) * s.w, s.y0 + Math.random() * s.h, s.z + (Math.random() - 0.5) * s.d);
           if (xf) _v.applyMatrix4(xf);
@@ -1093,7 +1111,7 @@ export class City {
         // Стекло
         _v.set(s.x, s.y0 + s.h * 0.5, s.z);
         if (xf) _v.applyMatrix4(xf);
-        this.spawnGlass(_v, dir, coarse ? 6 : (b.glass ? 30 : 12), force * 0.4 + 6, Math.max(s.w, s.d) * 0.5);
+        this.spawnGlass(_v, dir, giant ? (coarse ? 3 : 10) : coarse ? 6 : (b.glass ? 30 : 12), force * 0.4 + 6, Math.max(s.w, s.d) * 0.5);
       }
       // Пыль: густая и висит долго
       const n = clamp(Math.round((s.w + s.d) / 10), 2, 8);
@@ -1137,11 +1155,16 @@ export class City {
     const pivot = new THREE.Vector3(b.x + tilt.x * base.w / 2, base.y0, b.z + tilt.z * base.d / 2);
     const height = topY - base.y0;
 
+    // По линии излома выбивает пыль из всех этажей разом, вниз летят куски; слышно, как лопаются колонны
+    if (height > 20) {
+      this.dustRing(b.x, base.y0, b.z, base.w, base.d, Math.min(1, height / 300));
+      this.fx.audio?.creak(clamp(height / 300, 0.2, 1), new THREE.Vector3(b.x, base.y0, b.z));
+    }
     this.falling.push({
       b, segs, mesh, pivot, axis, tilt, height, base, crushed: 0,
       angle: 0, angVel: 0.05 + Math.min(0.6, force / 300), drop: 0, vy: 0, t: 0,
       supportY: this.supportBelow(b, base),
-      hitSet: new Set(),
+      hitSet: new Set(), gen: this.fallGen,
     });
   }
 
@@ -1159,6 +1182,7 @@ export class City {
     const g = DEBRIS.gravity;
     for (let i = this.falling.length - 1; i >= 0; i--) {
       const f = this.falling[i];
+      this.fallGen = f.gen;
       f.t += dt;
       f.vy -= g * dt;
       f.drop += f.vy * dt;
@@ -1174,13 +1198,16 @@ export class City {
       const baseY = f.segs[0].y0 + f.drop;
       const topLocal = new THREE.Vector3(f.b.x, f.base.y0 + f.height, f.b.z).applyMatrix4(xf);
 
-      // Верхушка задевает соседние здания
+      // Верхушка задевает соседние здания: ломает их два поколения подряд, дальше только выбивает окна
       if (f.angle > 0.2) {
         const hits = this.sphereQuery(topLocal, 6, []);
         for (const s of hits) {
           if (s.b === f.b.index || f.hitSet.has(s.index)) continue;
           f.hitSet.add(s.index);
+          if (!this.canChain(f.gen)) { this.shatterWindows(s, topLocal, f.tilt); continue; }
+          this.fallGen = f.gen + 1;
           this.damage(s, 200 + f.height * 4, topLocal.clone(), f.tilt, 25);
+          this.fallGen = f.gen;
         }
       }
 
@@ -1198,7 +1225,8 @@ export class City {
         f.supportY = this.supportBelow(f.b, f.base);
         f.vy *= 0.35;
         f.angVel += 0.08;
-        this.fx.audio?.crumble(0.4, 'concrete', p);
+        this.dustRing(f.b.x, p.y, f.b.z, f.base.w, f.base.d, Math.min(1, f.height / 400));
+        this.fx.audio?.crumble(Math.min(1, 0.4 + f.height / 600), 'concrete', p);
         continue;
       }
       const landed = baseY <= f.supportY || topDown;
@@ -1209,14 +1237,47 @@ export class City {
         const stub = f.b.segs.map((si) => this.segs[si]).filter((s) => s.alive);
         if (stub.length) this.damage(stub[stub.length - 1], 80 + f.segs.length * 40, impactPoint, new THREE.Vector3(0, -1, 0), 20);
         this.fx.dust.burst(impactPoint, 24, { size: [10, 22], speed: 25, life: [4, 8], flat: true });
+        this.landBlast(impactPoint, f.height);
         this.fx.audio?.crumble(Math.min(1, f.segs.length / 8), 'concrete', impactPoint);
-        this.onImpact?.(impactPoint, 30 + f.height * 0.5, 40);
+        // Радиус удара о землю не растёт без конца: гигант в 900 м ломал бы деревья и машины на полкилометра вокруг
+        this.onImpact?.(impactPoint, 30 + Math.min(f.height, 300) * 0.5, 40);
         this.onCollapse?.(impactPoint, f.height);
         this.scene.remove(f.mesh);
         for (const part of f.mesh.children) part.dispose();
         this.falling.splice(i, 1);
       }
     }
+    this.fallGen = 0;
+  }
+
+  // Может ли кусок поколения gen (или его обломок) обрушить ещё дом
+  canChain(gen) { return gen < 2 && this.falling.length < FALL_CHAIN; }
+
+  // Пыль кольцом по периметру здания на высоте y: этаж сломался — воздух выбивает её из всех окон разом
+  dustRing(x, y, z, w, d, k) {
+    const n = Math.round(6 + 8 * k);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.4, c = Math.cos(a), sn = Math.sin(a);
+      // Точка на стене: луч из центра до прямоугольника w × d
+      const t = Math.min(w / 2 / Math.max(Math.abs(c), 1e-3), d / 2 / Math.max(Math.abs(sn), 1e-3));
+      _v.set(x + c * t, y, z + sn * t);
+      _c2.set(c, 0.05, sn);
+      this.fx.dust.burst(_v, 2, { size: [7 + 8 * k, 16 + 16 * k], speed: 9 + 14 * k, life: [5, 11], dir: _c2, rise: 0.4, color: 0xaaa196 });
+    }
+    // Куски фасада сыплются вниз с линии излома: мелкие, домов не ломают
+    for (let i = 0; i < 3 + 4 * k; i++) {
+      const a = Math.random() * Math.PI * 2, sz = 0.6 + Math.random() * 1.1;
+      this.fx.debris.spawn(x + Math.cos(a) * w * 0.5, y, z + Math.sin(a) * d * 0.5, sz, sz * 0.6, sz,
+        Math.cos(a) * (4 + Math.random() * 8), Math.random() * 3, Math.sin(a) * (4 + Math.random() * 8), SLAB_COLOR, Math.random() * 0.3);
+    }
+  }
+
+  // Кусок здания высотой h рухнул на землю: по улицам расходится пылевая волна, над местом встаёт облако
+  landBlast(p, h) {
+    const k = clamp(h / 250, 0.15, 1);
+    _v.set(p.x, groundHeight(p.x, p.z) + 1, p.z);
+    this.fx.dust.burst(_v, Math.round(24 + 46 * k), { size: [14, 30 + 14 * k], speed: 30 + 70 * k, life: [6, 12], flat: true, color: 0xa89f92 });
+    this.fx.dust.burst(_v, Math.round(8 + 16 * k), { size: [30, 50 + 30 * k], speed: 5 + 6 * k, life: [14, 26], rise: 1.4, alpha: 0.85, color: 0x9a9184 });
   }
 
   // T(pivot + drop) · R(axis, angle) · T(-pivot): окна остаются «приклеены» к куску

@@ -7,7 +7,10 @@ import { clamp, lerp, smoothstep } from '../utils.js';
 // пыль, стекло, кольца воздуха, столбы дыма и пепел над разрушенным городом.
 
 const UP = new THREE.Vector3(0, 1, 0);
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _cp = new THREE.Vector3();
+const DOWN = new THREE.Vector3(0, -1, 0);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const ASPHALT = new THREE.Color(0x3c3c3e), CURB = new THREE.Color(0x6a665e);   // вздыбленный асфальт и бордюр
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _cp = new THREE.Vector3(), _d = new THREE.Vector3();
 
 // ---------------------------------------------------------------- звуковой банк
 // Рендерится заранее, поэтому даже самый тяжёлый звук стоит в игре одного проигрывания буфера
@@ -178,6 +181,33 @@ function chainSound(c, d, n, b, p) {
   rubble(c, d, n, 0.08, 1.2, 14, 0.1, 200, 1400);
 }
 
+// Удар титанов (удары с клавишами): резкий и злой, без гула. Ни одного тянущегося тона: долгие низкие тона,
+// стон и звон металла под длинным эхом звучали «как корабль». Тройной хлопок сверхзвука, удар «кулак в бетон», рваный рык,
+// хруст, короткий рёв разорванного воздуха и сухая осыпь. Вес — в середине 150–3000 Гц: слышно и на ноутбуке
+function titanSound(c, d, n, b, p) {
+  const crack = drive(c, 16, d), punch = drive(c, 11, d), grit = drive(c, 22, d);
+  for (const [t, g] of [[0, 1], [0.022, 0.9], [0.05, 0.7]]) {
+    nburst(c, crack, n, t, 0.012, g, { type: 'highpass', freq: 1800 });
+    nburst(c, crack, n, t, 0.05, g * 0.9, { type: 'bandpass', freq: 1100 * p, q: 0.7 });
+  }
+  // Кулак в бетон: шум сверху вниз за доли секунды и щелчок 160→70 Гц — слишком короткий, чтобы стать тоном
+  nburst(c, punch, n, 0, 0.22, 1, { freq: 2800 * p, to: 200, attack: 0.001 });
+  nburst(c, punch, b, 0.002, 0.38, 1, { freq: 1000 * p, to: 130, attack: 0.002 });
+  nburst(c, punch, n, 0.004, 0.26, 1, { type: 'bandpass', freq: 420 * p, to: 180, q: 0.8, attack: 0.002 });
+  sweep(c, punch, 0, 0.08, 160 * p, 70 * p, 0.7, 'sine', 0.6);
+  // Рваный корпус удара: пила 320→90 Гц за десятую долю секунды через жёсткий перегруз — рык, а не тон
+  sweep(c, grit, 0.003, 0.12, 320 * p, 90 * p, 0.8, 'sawtooth', 0.5);
+  nburst(c, grit, n, 0.006, 0.09, 0.8, { type: 'bandpass', freq: 650 * p, to: 260, q: 1.1, attack: 0.001 });
+  // Хруст: кость и камень — пачка коротких щелчков середины в первые 90 мс, через перегруз
+  for (let i = 0; i < 18; i++) {
+    nburst(c, i % 2 ? grit : d, n, Math.random() * 0.09, 0.006 + Math.random() * 0.022, 0.4 + Math.random() * 0.45, { type: 'bandpass', freq: 700 + Math.random() * 3200, q: 3, pan: (Math.random() - 0.5) * 0.9 });
+  }
+  // Воздух рвётся: короткий рёв сверху вниз, потом сухая осыпь по сторонам
+  nburst(c, d, n, 0.01, 0.45, 0.9, { type: 'bandpass', freq: 2000, to: 300, q: 0.6, attack: 0.008 });
+  rubble(c, d, n, 0.1, 1.2, 24, 0.16, 500, 3000);
+  nburst(c, d, b, 0.02, 0.7, 0.35, { freq: 800, to: 220, attack: 0.006 });
+}
+
 const SOUNDS = {
   hit0: { sec: 2.4, wet: 0.28, sat: 1.5, build: (c, d, n, b) => hitSound(c, d, n, b, 1) },
   hit1: { sec: 2.4, wet: 0.28, sat: 1.5, build: (c, d, n, b) => hitSound(c, d, n, b, 0.86) },
@@ -185,6 +215,30 @@ const SOUNDS = {
   chain0: { sec: 3.6, wet: 0.42, sat: 1.6, build: (c, d, n, b) => chainSound(c, d, n, b, 1) },
   chain1: { sec: 3.6, wet: 0.42, sat: 1.6, build: (c, d, n, b) => chainSound(c, d, n, b, 0.88) },
   chain2: { sec: 3.6, wet: 0.42, sat: 1.6, build: (c, d, n, b) => chainSound(c, d, n, b, 1.1) },
+  titan0: { sec: 2.2, wet: 0.22, sat: 4.2, build: (c, d, n, b) => titanSound(c, d, n, b, 1) },
+  titan1: { sec: 2.2, wet: 0.22, sat: 4.2, build: (c, d, n, b) => titanSound(c, d, n, b, 0.88) },
+  titan2: { sec: 2.2, wet: 0.22, sat: 4.2, build: (c, d, n, b) => titanSound(c, d, n, b, 1.1) },
+  // Волна дошла до домов: сухой удар по стенам и окна осыпаются дождём — без гула
+  titanWave: { sec: 3.2, wet: 0.35, sat: 2.2, build(c, d, n, b) {
+    const dr = drive(c, 8, d);
+    nburst(c, dr, n, 0, 0.22, 1, { freq: 1800, to: 220, attack: 0.002 });
+    nburst(c, dr, b, 0, 0.45, 0.8, { freq: 700, to: 160, attack: 0.005 });
+    for (let i = 0; i < 70; i++) {
+      const t = 0.08 + Math.pow(Math.random(), 1.3) * 2.4;
+      nburst(c, d, n, t, 0.02 + Math.random() * 0.06, 0.05 + Math.random() * 0.08, { type: 'bandpass', freq: 3000 + Math.random() * 5000, q: 6, pan: (Math.random() - 0.5) * 1.8 });
+    }
+    rubble(c, d, n, 0.1, 2.2, 26, 0.12, 300, 1600);
+  } },
+  // Цель рвёт звуковой барьер после тяжёлого удара: два сухих хлопка и шипящий разрыв воздуха — без раската
+  titanTear: { sec: 1.6, wet: 0.3, sat: 3.4, build(c, d, n, b) {
+    const dr = drive(c, 14, d);
+    for (const [t, g] of [[0, 1], [0.06, 0.8]]) {
+      nburst(c, dr, n, t, 0.014, g, { type: 'highpass', freq: 1400 });
+      nburst(c, dr, n, t, 0.06, g * 0.7, { type: 'bandpass', freq: 800, q: 0.8 });
+    }
+    nburst(c, d, n, 0.02, 0.7, 0.7, { type: 'bandpass', freq: 2600, to: 500, q: 0.5, attack: 0.01 });
+    nburst(c, d, b, 0.01, 0.45, 0.5, { freq: 900, to: 180, attack: 0.004 });
+  } },
   // Кулак режет воздух: короткий глубокий свист перед самым ударом
   swing: { sec: 0.8, wet: 0.18, sat: 1.3, build(c, d, n, b) {
     superWhoosh(c, d, n, 0, 0.5, 1, 140, 640, 90);
@@ -1040,7 +1094,7 @@ export class BattleFX {
   }
 
   // Удар серии в полёте. n — его номер: каждый следующий больше предыдущего, последний закрывает всё
-  chainHit(point, dir, n, final, kin) {
+  chainHit(point, dir, n, final, kin, quiet = false) {
     const I = this.inv, W = this.W, P = I.player, k = clamp((n - 2) / 4, 0, 1);
     P.hitstop = Math.max(P.hitstop, final ? 0.36 : 0.13 + 0.07 * k);
     // В стоп-кадре виден сам удар: вокруг кулака только короткая вспышка
@@ -1057,9 +1111,9 @@ export class BattleFX {
     W.sparks.burst(point, Math.round(46 + 44 * k), { size: [0.3, 1.5], speed: 46 + 46 * k, life: [0.16, 0.8], color: 0xffdcae, dir: dir.clone().multiplyScalar(0.6) });
     W.dust.burst(point, 6, { size: [2, 6], speed: 12, life: [0.4, 1], dir: _a.copy(dir).multiplyScalar(-0.7).clone(), color: 0xc4baaa });
     // Без расстояния: это происходит прямо перед камерой
-    this.play(`chain${n % 3}`, { gain: 0.86 + 0.14 * k, rate: 1.03 - 0.09 * k }) || W.audio?.punch(1, 'concrete', point.clone());
+    if (!quiet) this.play(`chain${n % 3}`, { gain: 0.86 + 0.14 * k, rate: 1.03 - 0.09 * k }) || W.audio?.punch(1, 'concrete', point.clone());
     if (final) {
-      this.play('chainFinal');
+      if (!quiet) this.play('chainFinal');
       W.effects.shockwave(point.clone(), { type: 'sphere', radius: R, life: 0.8, opacity: 0.5, color: 0xffd0a0 });
       this.cineFor(2.4);
     }
@@ -1068,7 +1122,7 @@ export class BattleFX {
   }
 
   // Кулак отпустил, цель уносит: воздух рвётся кольцами вдоль её пути, у земли и у домов всё отвечает
-  chainRelease(point, dir, n, final, kin) {
+  chainRelease(point, dir, n, final, kin, quiet = false) {
     const I = this.inv, W = this.W, k = clamp((n - 2) / 4, 0, 1);
     const R = 16 + 26 * k + (final ? 30 : 0);
     this.airRing(point, dir, R, 0.5, 0.4);
@@ -1080,8 +1134,127 @@ export class BattleFX {
     }
     W.dust.burst(point, Math.round(10 + 16 * k), { size: [3, 9 + 7 * k], speed: 26 + 32 * k, life: [0.6, 1.9], dir: dir.clone().multiplyScalar(0.9), color: 0xc4baaa });
     this.airBlast(point, dir, 0.8 + 0.2 * k);
-    this.play('bigBoom', { gain: 0.45 + 0.4 * k, rate: 1.08 - 0.14 * k });
+    if (!quiet) this.play('bigBoom', { gain: 0.45 + 0.4 * k, rate: 1.08 - 0.14 * k });
     I.theme.duck(0.6 + 0.3 * k);
+  }
+
+  // ---------------------------------------------------------------- тяжёлые удары
+  // Удары с клавишами (A/D, S, Пробел, C, Shift): поверх обычного удара — бой титанов. Стоп-кадр кончается,
+  // и от точки удара бьёт волна: на миг кадр — негатив, в воздухе расходятся кольца и оболочка сжатого
+  // воздуха (картинка за ними плывёт), по ходу удара рвётся кольцо пара, у земли бежит волна пыли, встаёт асфальт,
+  // окна вокруг вылетают по мере прохода волны. kind — куда уходит волна: снизу — вверх, сверху — вниз.
+  // k — 1 по генералу, меньше по десанту. Стоп-кадр и ход удара не меняются
+  titanHit(point, dir, kind, k = 1) {
+    const I = this.inv, W = this.W, P = I.player;
+    const hold = P.hitstop * 0.85, wave = (kind === 'upper' ? UP : kind === 'hammer' ? DOWN : dir).clone();
+    this.play(`titan${Math.floor(Math.random() * 3)}`, { gain: 0.85 + 0.35 * k, rate: 1.04 - 0.08 * k });
+    W.audio?.duckMusic(0.7, 0.5);
+    W.effects.impactFX(1, point, 0.12 * k, 8 * k);
+    if (k >= 0.9) W.effects.impactFrame();
+    this.after(hold, () => {
+      // Волна — в самом воздухе: оболочка давления расходится шаром, два кольца уходят по ходу удара,
+      // картинка за ними плывёт; поперёк удара рвётся и тает кольцо пара. Никаких белых сфер: кадр тяжёлый, не светлый
+      W.effects.air(point, { type: 'shell', radius: 90 + 60 * k, life: 0.7, amp: 0.018 });
+      W.effects.air(point, { type: 'ring', dir: wave, radius: 14 + 12 * k, life: 0.6, speed: 90, amp: 0.028 });
+      this.after(0.06, () => W.effects.air(point, { type: 'ring', dir: wave, radius: 22 + 18 * k, life: 0.75, speed: 150, amp: 0.022 }));
+      W.effects.flash(point, 35 * k);
+      this.vaporRing(point, wave, k);
+      for (let i = 0; i < 2; i++) {
+        this.after(i * 0.06, () => {
+          const at = point.clone().addScaledVector(wave, 8 + i * 18 * (0.6 + 0.4 * k));
+          // Камера не должна оказаться внутри кольца: белый лист закрыл бы удар
+          const R = Math.min((30 + i * 26) * (0.6 + 0.5 * k), Math.max(4, at.distanceTo(I.camera.position) * 0.8));
+          W.effects.shockwave(at, { type: 'disc', dir: wave, radius: R, life: 0.5 + i * 0.1, opacity: 0.3 - i * 0.12, color: 0xffe6cc });
+        });
+      }
+      W.sparks.burst(point, Math.round(50 + 70 * k), { size: [0.3, 1.6], speed: 80 + 70 * k, life: [0.2, 0.9], color: 0xffd8a8, dir: wave });
+      // Пыль уходит по ходу удара узким конусом: камера в паре метров от кулака, облако в объективе затянуло бы весь кадр
+      const lens = this.lensClear(point, wave, 70);
+      if (lens > 0.05) W.dust.burst(_d.copy(point).addScaledVector(wave, 6), Math.round((10 + 16 * k) * lens), { size: [5, 14], speed: 9, life: [0.8, 2.2], dir: wave.clone().multiplyScalar(4 + 3 * k), color: 0xc4baaa });
+      this.blastWave(point, wave, k);
+    });
+    I.theme.duck(1);
+    this.crashZoom(10 + 7 * k, 0.3 + 0.1 * k);
+  }
+
+  // Волна давления по городу: окна вылетают по мере её прохода, ближние стены трескаются, у земли —
+  // кольцо пыли, вздыбленный асфальт и воронка; машины, люди, деревья отлетают
+  blastWave(point, wave, k) {
+    const I = this.inv, W = this.W, city = W.city;
+    if (point.y > 700) return;
+    const R = 80 + 70 * k;
+    const segs = city.sphereQuery(point, R, this.hits).map((s) => ({ s, d: city.closestPoint(s, point, _c).distanceTo(point) }));
+    segs.sort((a, b) => a.d - b.d);
+    let near = 0;
+    for (const { s, d } of segs.slice(0, 16)) {
+      const cp = city.closestPoint(s, point, new THREE.Vector3()), out = cp.clone().sub(point).normalize();
+      // Волна идёт ~450 м/с: дальние окна лопаются позже
+      this.after(d / 450, () => {
+        if (!s.alive) return;
+        city.shatterWindows(s, point, out);
+        if (cp.distanceTo(I.camera.position) > 25) W.dust.burst(cp, 2, { size: [6, 14], speed: 8, life: [1.5, 3], dir: out, color: 0xb4aca0 });
+      });
+      // Стены вплотную трескаются: мелкие дома может и снести
+      if (d < 26 && near++ < 4) city.damage(s, 55 * k, cp, out, 18 + 14 * k);
+    }
+    this.after(0.15 + Math.min(R, 120) / 450, () => this.play('titanWave', { gain: 0.5 + 0.4 * k, pos: point }));
+    const gy = city.groundHeightAt(point.x, point.z, point.y + 0.5), h = point.y - gy;
+    if (h < 130) {
+      const f = 1 - h / 130;
+      _a.set(point.x, gy + 0.6, point.z);
+      W.effects.shockwave(_a.clone(), { type: 'ring', radius: (110 + 130 * k) * (0.55 + 0.45 * f), life: 1.6, opacity: 0.1 + 0.22 * f });
+      W.effects.air(_a.clone(), { type: 'flat', radius: (110 + 130 * k) * (0.55 + 0.45 * f), life: 1.3, amp: 0.02 * f });
+      W.dust.burst(_a, Math.round((26 + 44 * k) * (0.4 + 0.6 * f)), { size: [6, 18], speed: (46 + 64 * k) * (0.5 + 0.5 * f), life: [1.6, 3.8], flat: true });
+      if (h < 34) {
+        // Асфальт встаёт плитами и разлетается
+        W.effects.crater(_a.clone(), 9 + 11 * k);
+        for (let i = 0; i < 10 + 10 * k; i++) {
+          const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 8, v = 14 + Math.random() * 26 * k;
+          const sz = 1 + Math.random() * 2.6;
+          W.debris.spawn(_a.x + Math.cos(a) * r, gy + 0.6, _a.z + Math.sin(a) * r, sz, 0.35 + Math.random() * 0.4, sz * (0.6 + Math.random() * 0.6),
+            Math.cos(a) * v, 10 + Math.random() * 22 * k, Math.sin(a) * v, Math.random() < 0.7 ? ASPHALT : CURB, Math.random() * 0.05);
+        }
+        W.debris.explode(_a, 20 + 20 * k, 30 + 30 * k);
+        this.smokeAt(_a.clone(), 0.5 + 0.4 * k);
+      }
+      W.impact?.(_a.clone(), (50 + 60 * k) * (0.5 + 0.5 * f), (18 + 30 * k) * f);
+    }
+  }
+
+  // Кольцо пара поперёк удара: сжатый воздух рвётся плоским диском и тут же тает
+  vaporRing(point, axis, k) {
+    const W = this.W, n = Math.round(28 + 26 * k), s = 70 + 60 * k, SP = 6;
+    // Камера не должна стоять в плоскости кольца: пар прошёл бы сквозь объектив. Кольцо отходит по оси на 18 м от неё
+    const sc = _d.copy(this.inv.camera.position).sub(point).dot(axis);
+    const at = point.clone().addScaledVector(axis, sc < 6 ? Math.max(0, sc + 18) : sc - 18);
+    const u = _b.crossVectors(axis, Math.abs(axis.y) > 0.9 ? X_AXIS : UP).normalize(), v = _c.crossVectors(axis, u).normalize();
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.2, r = (s / SP) * (0.8 + Math.random() * 0.4);
+      // dir прибавляется к скорости, умноженный на speed: так кольцо плоское, а разброс — лишь SP м/с
+      _a.copy(u).multiplyScalar(Math.cos(a) * r).addScaledVector(v, Math.sin(a) * r).addScaledVector(axis, r * 0.12);
+      W.dust.burst(at, 1, { size: [3, 7 + 4 * k], speed: SP, life: [0.3, 0.7], dir: _a, color: 0xeae6de, alpha: 0.6 });
+    }
+  }
+
+  // Насколько облако, летящее из from по dir на len м, минует камеру: 0 — прямо в объектив, 1 — в стороне
+  lensClear(from, dir, len) {
+    const cam = this.inv.camera.position, t = clamp(_d.copy(cam).sub(from).dot(dir), 0, len);
+    return smoothstep(8, 36, _d.copy(from).addScaledVector(dir, t).distanceTo(cam));
+  }
+
+  // Цель уносит после тяжёлого удара: она рвёт звуковой барьер — кольцо пара за ней и сухой хлопок
+  titanRelease(point, dir, kin, k = 1) {
+    const W = this.W;
+    // Хлопок перехода звука здесь свой: общий (белая сфера у генерала) рядом с камерой дал бы пузырь на весь кадр
+    if (kin === this.inv.xarg) this.xMach = true;
+    this.after(0.08, () => {
+      if (!kin.root.visible) return;
+      this.vaporRing(kin.c, dir, 0.6 * k);
+      W.effects.air(kin.c, { type: 'ring', dir, radius: 10 + 14 * k, life: 0.5, speed: 30, amp: 0.024 });
+    });
+    this.after(0.1, () => { if (kin.root.visible) this.play('titanTear', { gain: 0.6 + 0.35 * k, pos: kin.c.clone() }); });
+    const lens = this.lensClear(point, dir, 60);
+    if (lens > 0.05) W.dust.burst(point, Math.round((8 + 12 * k) * lens), { size: [4, 12], speed: 10, life: [0.6, 1.8], dir: dir.clone().multiplyScalar(3.4 + 3 * k), color: 0xc4baaa });
   }
 
   // ---------------------------------------------------------------- удар с ПКМ
