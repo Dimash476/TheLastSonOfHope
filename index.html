@@ -69,6 +69,12 @@
       <kbd>R</kbd> схватить за шею и нести (поэтому здесь <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> не разгоняет) · в руке: <kbd>R</kbd> отпустить · <kbd>ЛКМ</kbd>/<kbd>B</kbd> швырнуть · <kbd>F</kbd> раскрутить и швырнуть<br />
       <kbd>F</kbd> издалека — сразу в раскрутку (поэтому здесь <kbd>W</kbd>+<kbd>F</kbd> не разгоняет) · <kbd>Shift</kbd>+<kbd>W</kbd> улететь из боя в любой момент<br />
       <kbd>N</kbd> тема боя · <kbd>M</kbd> свой трек или пауза · <kbd>Z</kbd> в его луч — силы равны, <kbd>Z</kbd>+<kbd>ЛКМ</kbd> — продавить · <kbd>Y</kbd> холод — десант вязнет, метель вмораживает в лёд · <kbd>Tab</kbd> захват цели</span><br />
+      <span class="dim">С Гронном: вся серия <kbd>ЛКМ</kbd> проходит, только пока он открыт · рывок в миг его удара — уйти, следом <kbd>ЛКМ</kbd> — ответ · <kbd>ЛКМ</kbd> вовремя навстречу — кулак в кулак<br />
+      Изо всех сил — <kbd>ЛКМ</kbd> вместе с <kbd>A</kbd>/<kbd>D</kbd> · <kbd>S</kbd> · <kbd>Space</kbd> · <kbd>C</kbd> · <kbd>Q</kbd>: тратит силы (светлая полоса под здоровьем)<br />
+      <kbd>Shift</kbd> держать (без <kbd>W</kbd>) — блок, пока есть силы; поднять руки в миг удара — отбить · из блока <kbd>ЛКМ</kbd> — плечом · со спины и лёжа блока нет<br />
+      <kbd>R</kbd> у башни или дома — вырвать целиком и бить, как молотом: <kbd>ЛКМ</kbd> три раза — вбок, обратно и сверху (<kbd>A</kbd>/<kbd>D</kbd> — откуда начать, <kbd>S</kbd>/<kbd>C</kbd> — сразу сверху, <kbd>Space</kbd> — снизу) · <kbd>R</kbd> швырнуть · <kbd>E</kbd> бросить<br />
+      Он сидит сверху — <kbd>ЛКМ</kbd>: поймать кулак · бежит на тебя или уже несёт — <kbd>ЛКМ</kbd>: упереться ногами · летит с домом в руках — рывок или <kbd>Shift</kbd><br />
+      <kbd>R</kbd> вплотную к нему — за спину · <kbd>F</kbd> лежащего — за ногу · <kbd>X</kbd> сверху — коленями · в его хватке — <kbd>ЛКМ</kbd> · сбит — рывок · <kbd>N</kbd> музыка · <kbd>ЛКМ</kbd> в сцене — следующий кадр</span><br />
       <span class="dim">В Сюжете: <kbd>ЛКМ</kbd> в сцене — пропустить её · <kbd>N</kbd> музыка сюжета вкл/выкл</span>
     </div>
 
@@ -80,6 +86,7 @@
     <div id="hero-ui" class="hidden">
       <div class="hero-head"><span class="heart">♥</span> ЗДОРОВЬЕ <span id="hero-value">100 / 100</span></div>
       <div id="hero-bar"><div id="hero-lag"></div><div id="hero-fill"></div></div>
+      <div id="hero-stamina" class="hidden"><div id="hero-stamina-fill"></div></div>
     </div>
     <div id="ship-ui" class="hidden">
       <div class="ship-head">КОРАБЛЬ КСАРРОНА</div>
@@ -94,6 +101,8 @@
     <!-- Вторжение -->
     <div id="cine-bars"><i></i><i></i></div>
     <div id="inv-alert" class="hidden"><div class="head">ВНИМАНИЕ</div><div id="inv-alert-body"></div></div>
+    <div id="gronn-veil"></div>
+    <div id="gronn-card"></div>
     <div id="inv-sub" class="hidden"></div>
     <div id="inv-hint" class="hidden"></div>
     <div id="inv-radio" class="hidden"></div>
@@ -148,6 +157,10 @@
         <button class="mode invasion" id="mode-invasion">
           <div class="mode-title">Вторжение</div>
           <div class="mode-desc">С Ксаррона прилетает генерал Ксарг. Сначала он предложит сдаться. Откажешься — бой за Землю, от города до космоса.</div>
+        </button>
+        <button class="mode gronn" id="mode-gronn">
+          <div class="mode-title">Гронн</div>
+          <div class="mode-desc">Старейший боец Ксаррона прилетает один, раньше флота. Говорит коротко и бьёт без остановки: один из самых тяжёлых боёв.</div>
         </button>
         <button class="mode story" id="mode-story">
           <span class="badge">Пролог</span>

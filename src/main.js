@@ -48,6 +48,7 @@ import { Soundscape } from './soundscape.js';
 import { WildSound } from './wildsound.js';
 import { BossBattle } from './boss/battle.js';
 import { DIFFICULTY, Invasion } from './boss/invasion.js';
+import { GronnFight } from './gronn/fight.js';
 import { installSunFog, createGodRaysPass, createGradePass, updateCinematic } from './fx/cinematic.js';
 import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
@@ -365,7 +366,12 @@ const camRig = new ThirdPersonCamera(camera);
 const battle = new BossBattle(scene, world, player, hud, camera);
 const invasion = new Invasion(scene, world, player, hud, camera, camRig);
 invasion.onWarm = () => renderer.compile(scene, camera);
-planetMap.blocked = () => battle.active || invasion.active;
+// Гронн: один ксарронец до Вторжения (src/gronn); способности героя — те же, что во Вторжении
+const gronn = new GronnFight(scene, world, player, hud, camera, camRig, env);
+gronn.onWarm = () => renderer.compile(scene, camera);
+// Бой с тяжестью удара (Вторжение или Гронн): у обоих свой fx и замедление времени
+const heavyFight = () => (invasion.active ? invasion : gronn.active ? gronn : null);
+planetMap.blocked = () => battle.active || invasion.active || gronn.active;
 // Нора к Ксаррону: открывается победой над Ксаргом; пока идёт бой, чёрная дыра ведёт себя по-старому
 const wormhole = world.wormhole = new Wormhole(world, blackHole, whiteHole);
 wormhole.blocked = planetMap.blocked;
@@ -388,7 +394,8 @@ const townLife = () => mode === 'sim' || (mode === 'story' && campaign.free && c
 
 city.onDestroyed = () => {
   // Пока десант громит город во Вторжении, счётчика нет: это фильм
-  if (city.destroyed % 25 === 0 && !(mode === 'invasion' && invasion.raid.busy)) hud.toast(`${city.destroyed} ЗДАНИЙ`);
+  // С Гронном счётчика тоже нет: это поединок, а не счёт
+  if (city.destroyed % 25 === 0 && !(mode === 'invasion' && invasion.raid.busy) && mode !== 'gronn') hud.toast(`${city.destroyed} ЗДАНИЙ`);
 };
 
 // ---------------------------------------------------------------- ввод и пауза
@@ -440,7 +447,7 @@ for (const b of document.querySelectorAll('[data-diff]')) {
 }
 // Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
-let mode = null;            // 'sim' | 'boss' | 'invasion' | 'story'
+let mode = null;            // 'sim' | 'boss' | 'invasion' | 'gronn' | 'story'
 // Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы
 const showMenu = (which) => {
   $('modes').classList.toggle('hidden', which !== 'main');
@@ -481,16 +488,19 @@ function startPlaying() {
 function enterMode(m, storyAt = {}) {
   if (battle.active) battle.stop();
   if (invasion.active) invasion.stop();
+  if (gronn.active) gronn.stop();
   if (campaign.active) campaign.stop();
   // Саундтрек боя из music/ — только во Вторжении; в Сюжете — своя музыка сюжета (src/story/score.js)
   audio.allowMusic(m === 'invasion');
   if (m === 'boss') { resetWorld(true); battle.start(); }
   else if (m === 'invasion') { resetWorld(true); invasion.start(); }
+  else if (m === 'gronn') { resetWorld(true); gronn.start(); }
   else if (m === 'story') { resetWorld(true); campaign.start(storyAt); }
-  else if (mode === 'boss' || mode === 'invasion' || mode === 'story') resetWorld(true);
+  else if (mode === 'boss' || mode === 'invasion' || mode === 'gronn' || mode === 'story') resetWorld(true);
   mode = m;
-  setCosmos(m !== 'boss');
-  kbm.spinF = m === 'invasion';
+  // С Гронном, как в Битве, — одна Солнечная система: чёрной дыры до Вторжения нет
+  setCosmos(m !== 'boss' && m !== 'gronn');
+  kbm.spinF = m === 'invasion' || m === 'gronn';
 }
 // Чёрная дыра, галактики, система Ксаррона, W + Shift + R и Tab — во Вторжении и в Симуляторе; в Битве — одна Солнечная система.
 // В Симуляторе дыра ведёт к Ксаррону, только когда герой сам туда долетел (wormhole.flown), до того — выбрасывает над Землёй
@@ -537,6 +547,7 @@ function startMode(m, storyAt) {
 $('mode-sim').addEventListener('click', () => startMode('sim'));
 $('mode-boss').addEventListener('click', () => startMode('boss'));
 $('mode-invasion').addEventListener('click', () => startMode('invasion'));
+$('mode-gronn').addEventListener('click', () => startMode('gronn'));
 $('mode-story').addEventListener('click', () => showMenu('story'));
 // Меню сюжета: «Продолжить» — с сохранения, «Новая игра» — с пролога (с подтверждением, если есть прогресс),
 // главы — пролог, пройденные и текущая, остальные закрыты
@@ -571,8 +582,15 @@ $('story-back').addEventListener('click', () => showMenu('main'));
 playBtn.addEventListener('click', startPlaying);
 $('end-retry').addEventListener('click', () => startMode(mode));
 $('end-menu').addEventListener('click', () => { enterMode('sim'); mode = null; showMenu('main'); });
-battle.onEnd = invasion.onEnd = (win, title, sub) => {
-  // Победа во Вторжении: без экрана итога — сразу обратно в мир. Бой закончен, город как есть, дальше свободный полёт
+battle.onEnd = invasion.onEnd = gronn.onEnd = (win, title, sub) => {
+  // Победа во Вторжении и над Гронном: без экрана итога — сразу обратно в мир. Бой закончен, город как есть, дальше свободный полёт
+  if (win && mode === 'gronn') {
+    gronn.stop();
+    mode = 'sim';
+    kbm.spinF = false;
+    hud.toast(title, 3);
+    return;
+  }
   if (win && mode === 'invasion') {
     invasion.stop();
     mode = 'sim';
@@ -596,7 +614,7 @@ $('menu-btn').addEventListener('click', () => {
   if (photo.on) setPhoto(false);
   if (slow.on) { slow.on = false; audio.setMuffle?.(0); slowBadge.classList.remove('show'); }
 });
-const modeEnded = () => (mode === 'invasion' ? invasion.ended : battle.ended);
+const modeEnded = () => (mode === 'invasion' ? invasion.ended : mode === 'gronn' ? gronn.ended : battle.ended);
 renderer.domElement.addEventListener('click', () => { if (paused && mode && !modeEnded()) startPlaying(); });
 document.addEventListener('pointerlockchange', () => {
   paused = !kbm.locked;
@@ -818,6 +836,7 @@ window.addEventListener('keydown', (e) => {
   }
   // Своей фоновой музыки у игры нет: N — только тема боя во Вторжении
   if (e.code === 'KeyN' && !paused && invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
+  if (e.code === 'KeyN' && !paused && gronn.active) hud.toast(gronn.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
   if (e.code === 'KeyN' && !paused && mode === 'story') hud.toast(campaign.score.toggle() ? 'МУЗЫКА СЮЖЕТА: ВКЛ' : 'МУЗЫКА СЮЖЕТА: ВЫКЛ');
   if (e.code === 'KeyI' && !paused && townLife()) hud.toast(radio.cycle());
   // Перемотка Вторжения для проверки комбо: сразу бой с генералом
@@ -902,7 +921,7 @@ function step(dt, active) {
       audio.setMuffle?.(slow.on ? 1 : 0);
       slowBadge.classList.toggle('show', slow.on);
     }
-    if (input.reset && mode !== 'boss' && mode !== 'invasion' && campaign.resetOK) resetWorld();
+    if (input.reset && mode !== 'boss' && mode !== 'invasion' && mode !== 'gronn' && campaign.resetOK) resetWorld();
     if (input.toggleHelp) hud.toggleHelp();
     if (input.toggleView) {
       camRig.first = !camRig.first;
@@ -921,6 +940,7 @@ function step(dt, active) {
     if (player.slowmo > 0) { player.slowmo -= dt; gdt *= 0.25; }
     // Вторжение само замедляет время: окно серии, уклонение, финальный удар
     if (invasion.active) gdt *= invasion.timeScale;
+    if (gronn.active) gdt *= gronn.timeScale;
     // Сцены сюжета тоже замедляют мир (выстрел, кадры-«картины»); реплики и музыка живут в своём темпе
     if (mode === 'story') gdt *= campaign.timeScale;
     // Замедление: мир медленнее, герой в своём темпе
@@ -931,6 +951,7 @@ function step(dt, active) {
     // Сюжет до главы 3: только обычный полёт и W+E (глава может закрыть и способности) — до хода героя
     if (mode === 'story') campaign.preUpdate(input);
     invasion.preUpdate(input, dt);
+    gronn.preUpdate(input, dt);
     // Притяжение дыры — до хода героя: иначе модель встаёт на старое место, а камера уходит вперёд
     blackHole.tick(dt, player, camRig);
     whiteHole.tick(dt, player, camRig);
@@ -942,6 +963,7 @@ function step(dt, active) {
     galaxy.postTick(dt, player, input);
     if (mode === 'boss') battle.update(gdt, dt);
     if (mode === 'invasion') invasion.update(gdt, dt, input);
+    if (mode === 'gronn') gronn.update(gdt, dt, input);
     if (mode === 'story') campaign.update(gdt, dt, input);
     // Астероид — только в Симуляторе и только у Земли
     asteroid.update({ dt: gdt, player, camera, active: mode === 'sim' && regionAt(player.pos) === 'sol' && !planetMap.active });
@@ -961,14 +983,16 @@ function step(dt, active) {
     fire.update(gdt);
     dust.update(gdt);
     sparks.update(gdt);
-    effects.update(gdt, player, invasion.active ? dt : gdt);
+    effects.update(gdt, player, heavyFight() ? dt : gdt);
     air.update(gdt, player, camera.position, env.night, env.W.rain);
     hud.update(dt, player, city);
   }
 
   if (!photo.on) camRig.update(dt, input, player, city, effects.shakeOffset);
+  // Гронн: один режиссёр кадра на весь бой — стыки без прыжков
+  if (gronn.active && !photo.on) gronn.afterCamera(dt);
   env.update(dt, player.pos, camera, !paused && !photo.on);
-  if (invasion.active) invasion.fx.applyEnv(env, scene, camera);
+  heavyFight()?.fx.applyEnv(env, scene, camera);
   planetMap.update(paused || photo.on ? 0 : dt, camera, env, player);
   space.update(dt, camera, env.sunDir, env.altitudeK, env.night, player);
   // Небо галактик: в системах — в космосе и ночью (как звёзды), в межгалактике — всегда; звёзды-точки — только внутри галактики
@@ -1011,7 +1035,7 @@ function step(dt, active) {
   pier?.update(paused || photo.on ? 0 : dt * slow.k, env.night, camera.position);
   nature.update(dt, camera.position);
   // На высоком и среднем качестве (со свечением) картинка чуть темнее
-  renderer.toneMappingExposure = env.exposure * (1 - env.altitudeK * 0.25) * (bloom.enabled ? 0.88 : 1) * (1 - 0.32 * (env.glare || 0)) * (invasion.active ? 1 - 0.18 * invasion.fx.smog : 1);
+  renderer.toneMappingExposure = env.exposure * (1 - env.altitudeK * 0.25) * (bloom.enabled ? 0.88 : 1) * (1 - 0.32 * (env.glare || 0)) * (heavyFight() ? 1 - 0.18 * heavyFight().fx.smog : 1);
   city.material.userData.uNight.value = env.night;
   props.setNight(env.night);
   traffic.setNight(env.night);
@@ -1028,13 +1052,15 @@ function step(dt, active) {
   impactPass.uniforms.uFlash.value = effects.screenFlash;
   impactPass.uniforms.uFrame.value = effects.frame;
   impactPass.uniforms.uCharge.value = effects.chargeK;
-  impactPass.uniforms.uSlow.value = invasion.active ? invasion.fx.slowK : 0;
+  impactPass.uniforms.uSlow.value = heavyFight()?.fx.slowK ?? 0;
   impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6);
-  camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (invasion.active ? invasion.fx.zoom : 0);
+  camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (heavyFight()?.fx.zoom ?? 0);
   updateCinematic({ env, camera, godRays, grade, dt, quality: qualityIndex });
+  // Гронн стоит против низкого солнца: лучи не должны съедать лица
+  if (gronn.active) godRays.uniforms.uStrength.value *= gronn.raysK;
   // Лёгкая виньетка всегда (киношный кадр), сильнее — в фоторежиме и замедлении
   grade.uniforms.uVig.value = photo.on ? 0.35 : 0.16 + (1 - slow.k) * 0.5;
-  if (invasion.active) invasion.fx.applyGrade(grade);
+  heavyFight()?.fx.applyGrade(grade);
   // Свечение: мягче днём, сильнее на закате и ночью — огни города «дышат»
   bloom.strength = 0.26 + env.night * 0.26;
   // Цвет кадра сцены сюжета — поверх коррекции игры; площадка, фокус, пауза музыки
@@ -1060,6 +1086,7 @@ function step(dt, active) {
   wild.update({ dt: dt * slow.k, camera, env, world, paused: paused || photo.on, menu: paused, slow: slow.k, away, quiet: mode === 'story' && campaign.active && campaign.scene.on });
   if (paused) air.mute();
   invasion.setPaused(paused || invasion.ended);
+  gronn.setPaused(paused || gronn.ended);
   audio.update(player.vel.length(), paused, player.pos.y < 1500 ? env.W.rain : 0, env.altitudeK);
   endFrame(input);
 }
@@ -1071,7 +1098,7 @@ frame();
 // Для отладки из консоли
 const _look = (d) => { d.normalize(); camRig.yaw = Math.atan2(-d.x, -d.z); camRig.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)); };
 window.game = {
-  scene, camera, renderer, player, city, battle, invasion, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes, campaign,
+  scene, camera, renderer, player, city, battle, invasion, gronn, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes, campaign,
   // В межгалактику: к галактике по id (снаружи, на расстоянии d её радиусов) или в точку p (координаты галактик), для проверок
   toDeep(id = 'milky', d = 2.5, p = null) {
     const g = galaxy.galaxies.find((x) => x.id === id);

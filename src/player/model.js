@@ -502,7 +502,8 @@ const _capeB = new THREE.Vector3();
 const CAPE_TORSO = new Set(['Hips', 'Spine', 'Spine1', 'Spine2', 'LeftShoulder', 'RightShoulder']);
 const CAPE_RAY = new Set([...CAPE_TORSO, 'Neck', 'LeftArm', 'RightArm']);
 const CAPE_LIMBS = [['LeftUpLeg', 'LeftLeg'], ['LeftLeg', 'LeftFoot'], ['RightUpLeg', 'RightLeg'], ['RightLeg', 'RightFoot'],
-  ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand']];
+  ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand'],
+  ['LeftFoot', 'LeftToeBase'], ['RightFoot', 'RightToeBase']];   // порядок важен: cape.js ждёт руки на 4–7
 const CAPE_SPH = 0.11;   // сферы торса: радиус и шаг сетки, по которой они набраны
 
 // Скиннинг вершины vi (исходные координаты v) сразу в оси модели: кость — произведением локальных матриц
@@ -629,7 +630,7 @@ function fitCape(model) {
     spheres.push(s);
   }
   // Руки и ноги — капсулы по костям, радиус — по коже вокруг кости
-  const caps = CAPE_LIMBS.map(([a, b]) => {
+  const caps = CAPE_LIMBS.filter(([a, b]) => model.skinned.byName[a] && model.skinned.byName[b]).map(([a, b]) => {
     const A = bp(a), B = bp(b), ab = B.clone().sub(A), L2 = ab.lengthSq() || 1;
     const ds = [];
     for (const q of pts) {
@@ -728,8 +729,9 @@ export class HeroModel {
   }
 
   // gravity — тяжесть и инерция (м/с²), wind — поток воздуха относительно тела (м/с), оба в осях модели;
-  // onGround — стоим ли на земле. Кокетка и тело для ткани берутся с кожи модели (fitCape)
-  updateCape(dt, gravity, wind, onGround = false) {
+  // ground — земля под ногами: true — стоим на ней, число — её высота над началом группы (м, в мире), null — далеко;
+  // slope — уклон вдоль спины. Кокетка и тело для ткани берутся с кожи модели (fitCape)
+  updateCape(dt, gravity, wind, ground = false, slope = 0) {
     const cape = this.cape;
     if (!cape) return;
     this.group.updateWorldMatrix(true, true);   // локальные матрицы костей — в нынешней позе
@@ -738,7 +740,9 @@ export class HeroModel {
     if (!f) return;   // undefined — подгонка не удалась, повторим в следующем кадре; null — тела нет
     this.capeSkin(f);
     if (cape.length === null) cape.length = f.length + cape.hem;
-    cape.floorY = onGround ? 0.03 : null;
+    cape.floorY = ground === true ? 0.03 : typeof ground === 'number' ? ground + 0.03 : null;
+    cape.floorK = slope;
+    cape.hipBack = (cape.hipBack || new THREE.Vector3()).set(0, 0, -1).applyQuaternion(this.rigQuat('pelvis'));
     cape.update(dt, gravity, wind, _capeB.set(0, 0, -1).applyQuaternion(this.rigQuat('chest')));
   }
 

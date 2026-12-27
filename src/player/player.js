@@ -167,7 +167,9 @@ export class Player {
       // Кулак может набирать силу и в сцене (комбо): chargeFx 0..1
       // Шар свечения втрое меньше: камера сцены стоит у самого плеча и оказалась бы внутри него
       const fxk = this.chargeFx || 0;
-      W.effects.setCharge(this.model.fistWorldPos('R', _cp), fxk * 0.3);
+      // chargeAt — сцена сама говорит, где кулак (бьёт левой или кости ведёт свой риг)
+      if (this.chargeAt) _cp.copy(this.chargeAt); else this.model.fistWorldPos('R', _cp);
+      W.effects.setCharge(_cp, fxk * 0.3);
       W.effects.chargeK = 0;
       W.audio?.setCharge(fxk);
       this.absorb.update(dt, fxk, _cp, this);
@@ -472,13 +474,16 @@ export class Player {
   // Плащ: тяжесть с инерцией (м/с²) и встречный поток (м/с) в осях персонажа; повороты тела ткань
   // догоняет сама — она считается в мировых осях (cape.js)
   updateCloth(dt) {
+    // clothLate — режим ещё доводит руки и ноги до точек: плащ считается после этого, по окончательной позе
+    if (this.clothLate) { this.clothDt = dt; return; }
     const inv = this.root.quaternion.clone().invert();
     // Инерция: при разгоне и торможении ткань отстаёт
     const inert = new THREE.Vector3();
-    if (this.prevVel && dt > 1e-4) inert.copy(this.prevVel).sub(this.vel).divideScalar(dt).clampLength(0, CAPE_INERT);
-    this.prevVel = (this.prevVel || new THREE.Vector3()).copy(this.vel);
-    const sp = this.vel.length();
-    const air = sp > 0.05 ? this.vel.clone().multiplyScalar(-Math.min(sp, CAPE_AIR) / sp) : new THREE.Vector3();
+    // clothVel — тело ведёт парный приём: скорость для ткани — от его настоящего пути
+    const cv = this.clothVel || this.vel, sp = cv.length();
+    if (this.prevVel && dt > 1e-4) inert.copy(this.prevVel).sub(cv).divideScalar(dt).clampLength(0, CAPE_INERT);
+    this.prevVel = (this.prevVel || new THREE.Vector3()).copy(cv);
+    const air = sp > 0.05 ? cv.clone().multiplyScalar(-Math.min(sp, CAPE_AIR) / sp) : new THREE.Vector3();
     // Ветер сцены (сюжет: плащ на галерее маяка), в мировых осях
     if (this.capeWind) air.add(this.capeWind);
     // Зависание в небе: снизу подпирает поток, и плащ раскрывается колоколом. Набирается за ~1,5 с —
@@ -493,7 +498,20 @@ export class Player {
     if (inert.z > CAPE_FWD) inert.z = CAPE_FWD;
     if (air.z > 0) air.z *= 0.3;
     const g = new THREE.Vector3(0, -9.8, 0).applyQuaternion(inv).add(inert);
-    this.model.updateCape(dt, g, air, this.grounded);
+    // Земля под подолом: высота от ступней и уклон за спиной — ткань ложится на неё в любой позе, а не уходит сквозь
+    const o = _cp.copy(this.model.group.position).applyQuaternion(this.root.quaternion).add(this.root.position);
+    let h = null, k = 0;
+    if (Number.isFinite(this.groundY) && Math.abs(o.y - this.groundY) < 5) {
+      h = this.groundY - o.y;
+      if (this.world?.city && !this.world.planetMap?.active && o.y - this.groundY < 1.5) {
+        const f = _v2.set(0, 0, -1).applyQuaternion(this.root.quaternion).setY(0), l = f.length();
+        if (l > 0.2) {
+          const d = this.world.city.groundHeightAt(o.x + f.x / l, o.z + f.z / l, o.y + 1) - this.groundY;
+          if (Math.abs(d) < 0.6) k = d;
+        }
+      }
+    }
+    this.model.updateCape(dt, g, air, h, k);
   }
 
   // Торможение, м/с²: в атмосфере — сила полёта (~80 g) + сопротивление воздуха,

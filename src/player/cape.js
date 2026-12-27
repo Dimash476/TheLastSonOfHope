@@ -29,6 +29,14 @@ const WAVE_L = 0.95, WAVE_C = 8, GUST = 0.17, GUST_MAX = 9;
 const MAX_TURN = 9;       // рад/с: быстрее этого (рывок позы в сцене, кувырок) ткань уносит вместе с телом
 const THICK = 0.022;      // зазор между тканью и телом
 const BACK_PULL = 40;     // 1/с²: ткань, оказавшаяся впереди корпуса, мягко уходит за спину
+// Плащ всегда снаружи тела со стороны спины: внутри ноги, руки или торса и чуть впереди них ткань выходит назад,
+// а не в ближайшую сторону — иначе после быстрого шага или удара нога оставалась поверх плаща
+const OUT_MAX = 0.4;      // м: дальше этого за подшаг ткань не переставляем
+const OUT_VEL = 0.03;     // м за подшаг: больше этой скорости выход из тела ткани не даёт — иначе она отлетала бы хлопком
+const OUT_LEG = 1.1, OUT_ARM = 0.14;   // м: насколько впереди тела ткань ещё считается провалившейся
+const OUT_SIDE = 0.26, OUT_SLOPE = 1.3;   // м: рядом с ногой ткань тоже держится позади — скатом, а не обрывом
+const SMOOTH = 0.6;       // там, где ткань легла на тело или землю, сетка разглаживается по соседям (только картинка)
+const OUT_PAD = 0.018;    // м: сверх THICK — между точками сетки ткань прогибается к телу
 // Осадка: в покое ткань мягко тянется к форме висящего плаща — лишняя ширина в складках;
 // встречный поток её снимает (DRAPE_AIR м/с — совсем), и плащ раскрывается парусом во всю ширину
 const DRAPE = 0.04, DRAPE_AIR = 22;   // доля поправки к форме висящего плаща за проход решателя
@@ -47,6 +55,7 @@ const _e1 = new THREE.Vector3();
 const _e2 = new THREE.Vector3();
 const _ad = new THREE.Vector3();
 const _pc = new THREE.Vector3();
+const _u = new THREE.Vector3(), _w = new THREE.Vector3(), _hb = new THREE.Vector3(), _hu = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _dq = new THREE.Quaternion();
 const _qI = new THREE.Quaternion();
@@ -83,7 +92,13 @@ export class Cape {
     this.caps = new Float32Array(7 * 16); this.nCap = 0;
     this.sSph = new Float32Array(4 * 256);
     this.sCap = new Float32Array(7 * 16);
-    this.floorY = null;   // высота земли в осях модели (когда стоим)
+    // Земля под ногами в мировых осях: высота от начала группы модели, м (null — далеко внизу), и уклон вдоль спины
+    this.floorY = null;
+    this.floorK = 0;
+    this.hipBack = null;  // куда смотрит спина таза (оси модели): для ног — своя, корпус бывает согнут
+    this.touch = new Float32Array(N); this.view = new Float32Array(N * 3);   // контакт точки и сетка для показа
+    this.capU = new Float32Array(9 * 16);  // у каждой капсулы: ось, «назад» и «вбок» (оси симуляции)
+    this.capL = new Float32Array(16); this.capD = new Float32Array(16);  // длина; глубина «впереди» (0 — толкает в ближайшую сторону)
     this.t = 0;
     this.initialized = false;
     this.q0 = new THREE.Quaternion();
@@ -256,12 +271,15 @@ export class Cape {
     const bk = _bk.copy(back).applyQuaternion(_q);
     bk.addScaledVector(up, -bk.dot(up)).normalize();
     if (!Number.isFinite(g.x + g.y + g.z + air.x + air.y + air.z)) return;
+    // Земля — горизонтальна (или по уклону), как бы ни был повёрнут персонаж: лёжа, в прыжке, в ударе
     let fnx = 0, fny = 0, fnz = 0, fd = -Infinity;
     if (this.floorY !== null) {
-      fnx = up.x; fny = up.y; fnz = up.z;
-      _v.set(0, this.floorY, 0).applyMatrix4(_mr);
-      fd = _v.x * fnx + _v.y * fny + _v.z * fnz;
+      const bl = Math.hypot(bk.x, bk.z) || 1, k = this.floorK;
+      _v.set(-k * bk.x / bl, 1, -k * bk.z / bl).normalize();
+      fnx = _v.x; fny = _v.y; fnz = _v.z;
+      fd = this.floorY * fny;
     }
+    this.outside(bk, up);
 
     const P = this.pos, Q = this.prev, Wm = this.w, NR = this.nrm;
     const airLen = air.length();
@@ -285,6 +303,18 @@ export class Cape {
       }
     }
     if (!(h > 1e-6)) { this.yOld.set(Y); this.writeGeometry(); return; }
+    // hold (0..1) — рывок с ударом: крепление за пару кадров уходит на метр и встаёт. Ткань уносим вместе с ним
+    // и гасим размах — иначе она хлещет через голову и закрывает сам удар
+    if (this.hold > 0) {
+      const O = this.yOld, k = this.hold / F0, kv = 1 - 0.35 * this.hold;
+      let mx = 0, my = 0, mz = 0;
+      for (let i = 0; i < F0 * 3; i += 3) mx += Y[i] - O[i], my += Y[i + 1] - O[i + 1], mz += Y[i + 2] - O[i + 2];
+      const m = [mx * k, my * k, mz * k];
+      for (let i = F0 * 3; i < N * 3; i++) {
+        P[i] += m[i % 3]; Q[i] += m[i % 3];
+        Q[i] = P[i] + (Q[i] - P[i]) * kv;
+      }
+    }
 
     // Порывы бегут по потоку; поперёк — две оси
     const ad = airLen > 0.3 ? _ad.copy(air).divideScalar(airLen) : _ad.set(0, 0, 0);
@@ -370,7 +400,7 @@ export class Cape {
         P[i + 2] = pz + vz + az * h2;
       }
       for (let it = 0; it < ITER; it++) this.solve();
-      this.collide(bx, by, bz, br, fnx, fny, fnz, fd);
+      this.collide(bx, by, bz, br, fnx, fny, fnz, fd, bkx, bky, bkz);
     }
     this.yOld.set(Y);
     // Самовосстановление: если ткань «сломалась» (NaN), вешаем заново
@@ -378,7 +408,32 @@ export class Cape {
     this.writeGeometry();
   }
 
-  // Нормали ткани по соседям (для воздуха)
+  // Куда выходит ткань у каждой ноги и руки: назад поперёк её оси. Нога уходит назад — ткань ложится на неё сверху;
+  // поднята вперёд (колено, ступня стоящей ноги) — там плаща нет, толкаем просто в ближайшую сторону
+  outside(bk, up) {
+    const SC = this.sCap, U = this.capU;
+    const hb = _hb.copy(this.hipBack || bk);
+    if (this.hipBack) hb.applyQuaternion(_q);
+    const hu = _hu.copy(up).addScaledVector(hb, -up.dot(hb)).normalize();
+    for (let k = 0; k < this.nCap; k++) {
+      const j = k * 7, o = k * 9, arm = k >= 4 && k < 8;
+      _u.set(SC[j + 3] - SC[j], SC[j + 4] - SC[j + 1], SC[j + 5] - SC[j + 2]);
+      const len = _u.length() || 1e-6;
+      _u.divideScalar(len);
+      const base = arm ? bk : hb, d = _u.dot(base);
+      _w.copy(base).addScaledVector(arm ? up : hu, Math.max(0, d) * 0.9);
+      _w.addScaledVector(_u, -_w.dot(_u));
+      const l = _w.length();
+      this.capL[k] = len;
+      this.capD[k] = d < -0.6 || l < 0.2 ? 0 : arm ? OUT_ARM : OUT_LEG;
+      _w.divideScalar(l || 1);
+      _s.crossVectors(_u, _w);
+      U[o] = _u.x; U[o + 1] = _u.y; U[o + 2] = _u.z;
+      U[o + 3] = _w.x; U[o + 4] = _w.y; U[o + 5] = _w.z;
+      U[o + 6] = _s.x; U[o + 7] = _s.y; U[o + 8] = _s.z;
+    }
+  }
+
   // Складки к подолу живут: две большие волны поперёк медленно перекатываются (подол уходит то назад, то вперёд),
   // по подолу бежит волна вниз-вверх, ширина дышит. k — сила (0 — покойная форма)
   fold(k) {
@@ -392,8 +447,9 @@ export class Cape {
     }
   }
 
-  normals() {
-    const P = this.pos, NR = this.nrm;
+  // Нормали ткани по соседям (для воздуха)
+  normals(P = this.pos) {
+    const NR = this.nrm;
     for (let y = 0; y < H; y++) {
       const y0 = Math.max(0, y - 1) * W, y1 = Math.min(H - 1, y + 1) * W;
       for (let x = 0; x < W; x++) {
@@ -447,8 +503,9 @@ export class Cape {
   }
 
   // Ткань не проходит сквозь тело и ложится на землю; у тела — лёгкое трение
-  collide(bx, by, bz, br, fnx, fny, fnz, fd) {
+  collide(bx, by, bz, br, fnx, fny, fnz, fd, bkx, bky, bkz) {
     const P = this.pos, Q = this.prev, SS = this.sSph, SC = this.sCap, ns = this.nSph * 4, nc = this.nCap * 7;
+    const U = this.capU, CL = this.capL, CD = this.capD;
     const br2 = br * br;
     for (let k = F0; k < N; k++) {
       const i = k * 3;
@@ -458,16 +515,37 @@ export class Cape {
         for (let j = 0; j < ns; j += 4) {
           const dx = px - SS[j], dy = py - SS[j + 1], dz = pz - SS[j + 2], r = SS[j + 3];
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < r * r && d2 > 1e-10) {
+          if (d2 >= r * r || d2 < 1e-10) continue;
+          // Перед сферой — выходит на спину, позади — в ближайшую сторону
+          const b = dx * bkx + dy * bky + dz * bkz;
+          if (b < 0) {
+            const s = Math.min(OUT_MAX, Math.sqrt(Math.max(0, r * r - d2 + b * b)) - b);
+            px += bkx * s; py += bky * s; pz += bkz * s;
+          } else {
             const s = r / Math.sqrt(d2) - 1;
-            px += dx * s; py += dy * s; pz += dz * s; hit = true;
+            px += dx * s; py += dy * s; pz += dz * s;
           }
+          hit = true;
         }
       }
       for (let j = 0; j < nc; j += 7) {
         const ax = SC[j], ay = SC[j + 1], az = SC[j + 2], r = SC[j + 6];
         const abx = SC[j + 3] - ax, aby = SC[j + 4] - ay, abz = SC[j + 5] - az;
-        const qx = px - ax, qy = py - ay, qz = pz - az;
+        const qx = px - ax, qy = py - ay, qz = pz - az, c = j / 7, D = CD[c];
+        if (D > 0) {
+          const o = c * 9, t = qx * U[o] + qy * U[o + 1] + qz * U[o + 2], L = CL[c];
+          const e = t < 0 ? -t : t > L ? t - L : 0, R = r + OUT_PAD, M = c < 4 || c > 7 ? R + OUT_SIDE : R;
+          if (e >= M) continue;
+          const l = qx * U[o + 6] + qy * U[o + 7] + qz * U[o + 8], q2 = l * l + e * e;
+          if (q2 >= M * M) continue;
+          const s = qx * U[o + 3] + qy * U[o + 4] + qz * U[o + 5];
+          if (s < -D) continue;
+          const need = (q2 < R * R ? Math.sqrt(R * R - q2) : (R - Math.sqrt(q2)) * OUT_SLOPE) - s;
+          if (need <= 0) continue;
+          const m = Math.min(need, OUT_MAX);
+          px += U[o + 3] * m; py += U[o + 4] * m; pz += U[o + 5] * m; hit = true;
+          continue;
+        }
         const tt = Math.max(0, Math.min(1, (qx * abx + qy * aby + qz * abz) / (abx * abx + aby * aby + abz * abz + 1e-9)));
         const dx = qx - abx * tt, dy = qy - aby * tt, dz = qz - abz * tt;
         const d2 = dx * dx + dy * dy + dz * dz;
@@ -475,6 +553,10 @@ export class Cape {
           const s = r / Math.sqrt(d2) - 1;
           px += dx * s; py += dy * s; pz += dz * s; hit = true;
         }
+      }
+      if (hit) {
+        const mx = px - P[i], my = py - P[i + 1], mz = pz - P[i + 2], ml = Math.sqrt(mx * mx + my * my + mz * mz);
+        if (ml > OUT_VEL) { const q = 1 - OUT_VEL / ml; Q[i] += mx * q; Q[i + 1] += my * q; Q[i + 2] += mz * q; }
       }
       const fh = px * fnx + py * fny + pz * fnz - fd;
       if (fh < 0) {
@@ -484,14 +566,28 @@ export class Cape {
       } else if (hit) {
         Q[i] += (px - Q[i]) * 0.15; Q[i + 1] += (py - Q[i + 1]) * 0.15; Q[i + 2] += (pz - Q[i + 2]) * 0.15;
       }
+      this.touch[k] = Math.max(this.touch[k] * 0.9, hit || fh < 0 ? 1 : 0);
       P[i] = px; P[i + 1] = py; P[i + 2] = pz;
     }
   }
 
+  // Что видно: на контакте соседние точки сетки толкает в разные стороны, и ткань выглядит рваной — разгладить
+  smooth() {
+    const P = this.pos, V = this.view, TC = this.touch;
+    V.set(P);
+    for (let y = YOKE; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = y * W + x, c = TC[k];
+      if (c < 0.05) continue;
+      const a = k * 3, l = (x > 0 ? k - 1 : k) * 3, r = (x < W - 1 ? k + 1 : k) * 3, u = (k - W) * 3, d = (y < H - 1 ? k + W : k) * 3, w = c * SMOOTH;
+      for (let n = 0; n < 3; n++) V[a + n] += ((P[l + n] + P[r + n] + P[u + n] + P[d + n]) * 0.25 - P[a + n]) * w;
+    }
+    return V;
+  }
+
   // Из осей симуляции — в оси модели (сетка висит в группе модели)
   writeGeometry() {
-    const a = this.geo.attributes.position.array, an = this.geo.attributes.normal.array, P = this.pos, NR = this.nrm, e = _mi.elements;
-    this.normals();
+    const a = this.geo.attributes.position.array, an = this.geo.attributes.normal.array, P = this.smooth(), NR = this.nrm, e = _mi.elements;
+    this.normals(P);
     // PlaneGeometry нумерует строки сверху вниз — как и наша сетка; её лицевая сторона — против наших нормалей
     for (let i = 0; i < N * 3; i += 3) {
       const x = P[i], y = P[i + 1], z = P[i + 2];
