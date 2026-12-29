@@ -18,6 +18,7 @@ import { glowSprite } from '../story/props.js';
 //   camSide: 1 — камера с правой руки героя (и меняет сторону вместе с side)
 //   grab:  fn(duo) — свой захват каждый кадр (руки на вырванной башне)
 //   charge: [t0, t1, t2, 'h.armR'] — кулак героя копит силу (свет и воздух сходятся к нему) с t0, полон к t1, в t2 отдаёт её удару
+//   combo: { hit, a, b, go, H, skip } — удары по одному на нажатие: окно a…b ждёт ЛКМ, go — начало второго (hero.js)
 //   stream: [t0, x, y, z, v] — с этого мига герой рвётся туда, и плащ стелется за ним ровно (ветер v м/с), без хлыста на ударе
 // side = -1 — тот же приём с другой руки: всё отражается.
 
@@ -156,7 +157,8 @@ export class Duo {
     const s0 = this.camS;
     let best = 9, S = s0, R = 0;
     for (const r of [0, 0.6, -0.6, 1.15, -1.15]) for (const s of [s0, -s0]) {
-      const k = bad(s, r) + Math.abs(r) * 0.08 + (s === s0 ? 0 : this.m.camSide ? 0.3 : 0.04);
+      // Между ударами герой ждёт нажатия: за спину Гронна кадр не заводим, он закрыл бы и героя, и кулак
+      const k = bad(s, r) + Math.abs(r) * 0.08 + (s === s0 ? 0 : this.m.camSide ? 0.3 : 0.04) + (this.m.combo && r * s < 0 ? Math.abs(r) * 0.9 : 0);
       if (k < best) { best = k; S = s; R = r; }
       if (best < 0.05) break;
     }
@@ -226,6 +228,24 @@ export class Duo {
     }
     if (this.useCam) this.camera(rdt);
     if (this.t >= m.len) this.finish();
+  }
+
+  // Прыжок к мигу t той же партитуры: тела доходят туда за blend секунд, а не перескакивают
+  jump(t, blend = 0.12) {
+    const m = this.m, F = this.F;
+    for (const [b, keys] of [['g', m.g], ['h', m.h]]) {
+      const B = this.B[b], r = this.root(b);
+      this.place(b, keys, t);
+      B.dp.copy(r.position).addScaledVector(UP, -this.S(b)).sub(B.pos);
+      B.dq.copy(r.quaternion).multiply(_q.copy(B.q).invert());
+      B.bl = blend;
+      B.fix.set(0, 0, 0);
+      B.last = null;
+    }
+    this.t = t;
+    this.tr = 0;
+    F.gr.play(this.gp, { t, blend, lag: m.lag ?? 1 });
+    F.hr.play(this.hp, { t, blend, lag: m.lag ?? 1 });
   }
 
   finish() {
@@ -379,6 +399,8 @@ export class Duo {
       return;
     }
     const k = P.chargeFx = Math.max(0.01, smoothstep(t0, t1, t) * 0.99);
+    // Искры с кулака в почти остановленном мире висят бусами — здесь их нет
+    A.world = this.quiet || (this.quiet = Object.create(W, { sparks: { value: { burst() {} } } }));
     A.update((this.rdt || 0) * (1 - Math.min(1, this.rate ?? 1)), k, at, P);
     // Кадр крупный: вместо шара и колец — мягкий свет в самом кулаке
     for (const R of A.rings) R.mesh.visible = false;
@@ -387,8 +409,11 @@ export class Duo {
     if (!H.parent) this.F.scene.add(H);
     H.visible = true;
     H.position.copy(at);
-    H.scale.setScalar((0.12 + 1.05 * k * k) * (0.92 + 0.16 * Math.random()));
-    H.material.opacity = Math.min(1, k * 1.6);
+    H.scale.setScalar((0.12 + 0.72 * k * k) * (0.92 + 0.16 * Math.random()));
+    // В рывке свет уходит в удар: шар не должен отставать от кулака
+    const out = 1 - smoothstep(t2 - 0.05, t2, t);
+    H.scale.multiplyScalar(0.35 + 0.65 * out);
+    H.material.opacity = Math.min(1, k * 1.6) * out;
     // Свет из кулака ложится на обоих; полон — вспышка и звон
     W.effects.flash(at, 1 + 9 * k * k);
     if (k >= 0.985 && was < 0.985) { W.effects.flash(at, 26); W.audio?.chargeFull?.(); }
@@ -397,10 +422,12 @@ export class Duo {
   // Всё ушло в удар (или приём оборван): свет и полосы гаснут разом
   uncharge() {
     const P = this.F.player, A = P.absorb;
+    A.world = this.F.world;
     for (const s of A.s) s.u = 1;
     for (const R of A.rings) R.mesh.visible = true;
     A.shown = 0;
     A.group.visible = false;
+    A.world.effects.glow.material.opacity = 0;   // иначе ещё кадр висит там, где кулак был до рывка
     P.chargeFx = 0;
     P.chargeAt = null;
     this.halo.visible = false;

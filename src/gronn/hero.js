@@ -371,11 +371,40 @@ export class HeroKit {
     }
   }
 
+  // ---------------------------------------------------------------- «Упёрся» и «Поймал руку»: каждый удар — своё нажатие
+  // Поймал — ЛКМ бьёт сразу, не нажал — первый удар выйдет сам, когда додержит. Второй — только по ЛКМ: нажал заранее —
+  // идёт следом, не нажал за окно — оба расходятся. Ещё одна ЛКМ в замахе срывает кулак сразу
+  combo(input) {
+    const D = this.F.duo, C = D.m.combo, X = D.data, t = D.t, press = input.punch;
+    if (t >= C.H) { D.speed = 1; return false; }
+    input.punch = false;
+    if (X.two) {
+      if (press) X.dbl = true;
+      D.speed = X.dbl && t > C.H - 0.44 && t < C.H - 0.1 ? 3.6 : 1;
+      return true;
+    }
+    if (t < C.hit - 0.12) {
+      if (press) X.now = true;
+      const [t0, t1, how] = C.skip, go = X.now && t >= t0 && t < t1;
+      if (how === 'cut') { if (go) D.jump(t1, 0.1); } else D.speed = go ? 3 : X.now ? 1.5 : 1;
+      return true;
+    }
+    if (press) X.next = true;
+    // Уже нажато — отдачу первого не тянет
+    D.speed = X.next && t > C.hit + 0.02 ? 1.7 : 1;
+    if (X.next && t >= C.a) { X.two = true; D.speed = 1; D.jump(C.go, 0.14); } else if (t >= C.b) { X.miss = true; D.finish(); }
+    return true;
+  }
+
+  // Ждёт второго нажатия: рывок и полёт уводят сразу
+  get waiting() { const D = this.F.duo, C = D.m?.combo; return !!C && !D.data.two && D.t >= C.a; }
+
   // ---------------------------------------------------------------- ответы из-под него
   // Он сидит сверху и бьёт: ЛКМ — ладонь ловит кулак, при любом здоровье. Нажать или держать можно с первой
   // секунды: герой ждёт ближайший кулак и встречает его. Несёт на плече: ЛКМ — ноги в землю
   answer(input) {
     const F = this.F, D = F.duo, m = D.m, t = D.t, press = input.punch || this.holdT > 0;
+    if (m?.combo) return this.combo(input);
     if (F.duoName !== 'anvil') this.palm = false;
     if (F.heroDown) return false;
     if (F.duoName === 'anvil') {

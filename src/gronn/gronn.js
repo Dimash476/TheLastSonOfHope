@@ -12,6 +12,7 @@ import * as B from './brutal.js';
 import * as CL from './club.js';
 import { GAITS } from './gait.js';
 import { G_FLY } from './rage.js';
+const HOP = 0.6;   // доля времени полёта, когда сорванный с кулака ударяется об улицу
 
 // Гронн: на полторы головы выше героя и вдвое тяжелее. Не порхает, как Ксарг, а ходит, прыгает и падает:
 // земля под ним трескается, от прыжка остаются воронки. Летает, только когда гонится.
@@ -211,7 +212,7 @@ export class Gronn extends Kin {
     const W = this.W, city = W.city, R = 1.1 * S;
     const speed = this.vel.length();
     const dist = this.pos.distanceTo(_p0.copy(this.prevPos || this.pos));
-    const n = Math.min(8, Math.max(1, Math.ceil(dist / 3)));
+    const hard = this.far?.hard, n = hard ? Math.min(48, Math.max(1, Math.ceil(dist / 5))) : Math.min(8, Math.max(1, Math.ceil(dist / 3)));
     for (let i = 1; i <= n; i++) {
       _s.lerpVectors(_p0, this.pos, i / n);
       _s.y += S;
@@ -220,7 +221,14 @@ export class Gronn extends Kin {
         city.closestPoint(b, _s, _cp);
         // Далёкий полёт: дома его не держат
         if (this.far) {
-          if (b.alive && this.smashed < 16) {
+          // На бешеной скорости дома лопаются цепочкой вслед за ним, а не все в один кадр
+          if (hard && speed > 1600) {
+            if (b.alive && this.smashed < 22 && !this.burst.has(b)) {
+              const p = _cp.clone(), v = this.far.d.clone();
+              this.burst.add(b);
+              this.inv.fx.after(0.02 + this.smashed++ * 0.022, () => { if (b.alive && this.inv.active) { city.destroySeg(b, p, v.clone(), 120); this.inv.fx.pierce(p, v, 900); } });
+            }
+          } else if (b.alive && this.smashed < (hard ? 30 : 16) && !(hard && this.burst.has(b))) {
             _n.copy(this.far.d);
             city.destroySeg(b, _cp.clone(), _n.clone(), 120);
             this.smashed++;
@@ -1169,17 +1177,28 @@ export class Gronn extends Kin {
 
   // ---------------------------------------------------------------- улетел далеко: спиной вперёд, сквозь дома
   // Дорогу выбирает hurlPath (fight.js): на пути дома, в конце — место, где упасть
-  hurled(dir, L, y1, fast = false) {
+  // hard — сорвало с кулака: первые сотни метров за мгновение, раз ударяется об улицу и летит дальше
+  hurled(dir, L, y1, hard = false) {
     this.go('hurled');
     this.lieHit = false;
     this.knock = 1;
     this.smashed = 0;
     this.grounded = false;
     this.graceT = 0;
-    this.far = { t: 0, T: fast ? clamp(0.4 + L / 640, 0.75, 1.35) : clamp(0.72 + L / 420, 1, 1.6), L, d: dir.clone().setY(0).normalize(), p: this.pos.clone(), y1, h: 5 + L * 0.012, sk: 0, v: 0, roll: rand(-0.5, 0.5) };
+    this.far = { t: 0, T: hard ? clamp(0.42 + L / 4500, 0.6, 0.95) : clamp(0.72 + L / 420, 1, 1.6), L, hard, hop: 0, d: dir.clone().setY(0).normalize(), p: this.pos.clone(), y1, h: 5 + L * 0.012, sk: 0, v: 0, roll: rand(-0.5, 0.5) };
     this.facing.copy(this.far.d).negate();
     this.poseQ = this.root.quaternion.clone();
+    if (hard) {
+      this.burst = new Set();
+      // Где ударится в первый раз: улица там должна быть примерно на той же высоте
+      const A = this.far, s = L * this.flown(HOP), y = this.inv.ground(A.p.x + A.d.x * s, A.p.z + A.d.z * s);
+      A.yb = Math.abs(y - lerp(A.p.y, y1, 0.85)) < 5 ? y : null;
+      A.h = 15;
+    }
   }
+
+  // Какую долю пути пролетел к доле времени u. Сорванный с кулака почти весь путь проходит за первые десятые секунды
+  flown(u) { const f = (K) => (1 - Math.exp(-K * u)) / (1 - Math.exp(-K)); return this.far.hard ? 0.9 * f(5) + 0.1 * u : f(1.1); }
 
   hurledTick(dt) {
     const A = this.far, I = this.inv;
@@ -1189,10 +1208,21 @@ export class Gronn extends Kin {
     A.t += dt;
     _q.setFromAxisAngle(UP, Math.atan2(-A.d.x, -A.d.z));
     if (A.t < A.T) {
-      const u = A.t / A.T, e = (1 - Math.exp(-1.1 * u)) / (1 - Math.exp(-1.1));
+      const u = A.t / A.T, e = this.flown(u);
       _d.copy(A.p).addScaledVector(A.d, A.L * e);
-      _d.y = lerp(A.p.y, A.y1 + 0.2, u) + 4 * A.h * u * (1 - u);
-      this.vel.subVectors(_d, this.pos).divideScalar(Math.max(dt, 1e-3)).clampLength(0, 900);
+      if (A.hard && A.yb !== null) {
+        const a = u < HOP, w = a ? u / HOP : (u - HOP) / (1 - HOP);
+        _d.y = (a ? lerp(A.p.y, A.yb + 0.2, w) : lerp(A.yb + 0.2, A.y1 + 0.2, w)) + 4 * (a ? A.h : 7) * w * (1 - w);
+        if (!a && !A.hop) {
+          A.hop = 1;
+          _p.copy(_d).setY(A.yb + 0.3);
+          I.breakGround(_p.clone(), 10, 1, 60);
+          I.gore.chunks(_p.clone(), A.d, 16, 26, 1.2);
+          I.fx.play('slam', { gain: 1, pos: _p, rate: 0.7 });
+          I.fx.play('bigBoom', { gain: 0.7, pos: _p });
+        }
+      } else _d.y = lerp(A.p.y, A.y1 + 0.2, u) + 4 * A.h * u * (1 - u);
+      this.vel.subVectors(_d, this.pos).divideScalar(Math.max(dt, 1e-3)).clampLength(0, A.hard ? 16000 : 900);
       // Тело складывается вокруг удара и понемногу валится на спину
       _q.multiply(_qr.setFromAxisAngle(_v.set(1, 0, 0), -0.62 - 0.8 * u)).multiply(_qr.setFromAxisAngle(_v.set(0, 1, 0), A.roll * Math.sin(u * 4)));
       this.poseQ.slerp(_q, 1 - Math.exp(-13 * dt));
@@ -1200,25 +1230,25 @@ export class Gronn extends Kin {
     }
     if (!A.sk) {
       A.sk = 1;
-      A.v = 95;
+      A.v = A.hard ? 230 : 95;
       A.fur = 0;
       this.lie = true;
       this.riseK = 0;
       this.pos.y = this.groundY = I.ground(this.pos.x, this.pos.z);
-      I.breakGround(this.pos.clone().setY(this.pos.y + 0.3), 4.5, 1, 40);
+      I.breakGround(this.pos.clone().setY(this.pos.y + 0.3), A.hard ? 9 : 4.5, 1, A.hard ? 60 : 40);
       I.gore.heave(this.pos.clone(), 7, 1);
       I.fx.play('slam', { gain: 0.9, pos: this.pos, rate: 0.8 });
       this.W.audio?.crumble?.(0.8, 'concrete', this.pos.clone());
     }
     // Пропахал спиной борозду — и замер
-    A.v *= Math.exp(-5.4 * dt);
+    A.v *= Math.exp(-(A.hard ? 4.2 : 5.4) * dt);
     this.vel.copy(A.d).multiplyScalar(A.v);
     this.pos.y = I.ground(this.pos.x, this.pos.z);
     A.fur += A.v * dt;
-    if (A.fur > 2.2) {
+    if (A.fur > (A.hard ? 3.4 : 2.2)) {
       A.fur = 0;
       _p.copy(this.pos).setY(this.pos.y + 0.2);
-      this.W.effects.crater(_p.clone(), 2.8);
+      this.W.effects.crater(_p.clone(), A.hard ? 4 : 2.8);
       this.W.dust.burst(_p, 3, { size: [0.7, 2.4], speed: 6, life: [0.5, 1.4], flat: true });
       I.gore.chunks(_p.clone(), A.d, 6, 11, 0.9);
       I.gore.heave(_p.clone(), 2.4, 1);
