@@ -18,7 +18,6 @@ import { glowSprite } from '../story/props.js';
 //   camSide: 1 — камера с правой руки героя (и меняет сторону вместе с side)
 //   grab:  fn(duo) — свой захват каждый кадр (руки на вырванной башне)
 //   charge: [t0, t1, t2, 'h.armR'] — кулак героя копит силу (свет и воздух сходятся к нему) с t0, полон к t1, в t2 отдаёт её удару
-//   combo: { hit, a, b, go, H, skip } — удары по одному на нажатие: окно a…b ждёт ЛКМ, go — начало второго (hero.js)
 //   stream: [t0, x, y, z, v] — с этого мига герой рвётся туда, и плащ стелется за ним ровно (ветер v м/с), без хлыста на ударе
 // side = -1 — тот же приём с другой руки: всё отражается.
 
@@ -157,8 +156,7 @@ export class Duo {
     const s0 = this.camS;
     let best = 9, S = s0, R = 0;
     for (const r of [0, 0.6, -0.6, 1.15, -1.15]) for (const s of [s0, -s0]) {
-      // Между ударами герой ждёт нажатия: за спину Гронна кадр не заводим, он закрыл бы и героя, и кулак
-      const k = bad(s, r) + Math.abs(r) * 0.08 + (s === s0 ? 0 : this.m.camSide ? 0.3 : 0.04) + (this.m.combo && r * s < 0 ? Math.abs(r) * 0.9 : 0);
+      const k = bad(s, r) + Math.abs(r) * 0.08 + (s === s0 ? 0 : this.m.camSide ? 0.3 : 0.04);
       if (k < best) { best = k; S = s; R = r; }
       if (best < 0.05) break;
     }
@@ -228,24 +226,6 @@ export class Duo {
     }
     if (this.useCam) this.camera(rdt);
     if (this.t >= m.len) this.finish();
-  }
-
-  // Прыжок к мигу t той же партитуры: тела доходят туда за blend секунд, а не перескакивают
-  jump(t, blend = 0.12) {
-    const m = this.m, F = this.F;
-    for (const [b, keys] of [['g', m.g], ['h', m.h]]) {
-      const B = this.B[b], r = this.root(b);
-      this.place(b, keys, t);
-      B.dp.copy(r.position).addScaledVector(UP, -this.S(b)).sub(B.pos);
-      B.dq.copy(r.quaternion).multiply(_q.copy(B.q).invert());
-      B.bl = blend;
-      B.fix.set(0, 0, 0);
-      B.last = null;
-    }
-    this.t = t;
-    this.tr = 0;
-    F.gr.play(this.gp, { t, blend, lag: m.lag ?? 1 });
-    F.hr.play(this.hp, { t, blend, lag: m.lag ?? 1 });
   }
 
   finish() {

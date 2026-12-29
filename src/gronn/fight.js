@@ -1351,16 +1351,10 @@ export class GronnFight {
     this.tail = {
       t: 0, end: 0, side: this.duo.camS || 1, p0: cam.position.clone(), l0: look.multiplyScalar(Math.max(5, cam.position.distanceTo(G.c))).add(cam.position), f0: cam.fov,
       d: G.far.d.clone(), at: G.c.clone(), in: 1, hard: G.far.hard,
-      // Сорвало с кулака: камера заходит герою за плечо — видно, как его уносит по улице, — и только потом срывается следом
-      hold: G.far.hard ? 0.34 : 0, go: G.far.hard ? 0.18 : G.far.L / G.far.T > 300 ? 0.2 : 0.34, shot: { pos: cam.position.clone(), look: new THREE.Vector3(), fov: cam.fov, roll: 0 },
+      // Сорвало с кулака: миг смотрим на героя и пустое место перед ним, потом камера срывается следом
+      hold: G.far.hard ? 0.09 : 0, go: G.far.hard ? 0.2 : G.far.L / G.far.T > 300 ? 0.2 : 0.34, shot: { pos: cam.position.clone(), look: new THREE.Vector3(), fov: cam.fov, roll: 0 },
     };
     this.tail.shot.look.copy(this.tail.l0);
-    if (G.far.hard) {
-      const T = this.tail, h = this.player.pos, back = (z, x) => new THREE.Vector3().crossVectors(UP, T.d).normalize().multiplyScalar(x * T.side).addScaledVector(T.d, -z).add(h).setY(h.y + 1.5);
-      T.p1 = [[3.6, 1.35], [2.4, 1.2], [1.4, 1.5]].map((q) => back(...q)).find((q) => !this.world.city.segAt(q, 0.6)) || T.p0;
-      T.l1 = h.clone().addScaledVector(T.d, 16).setY(h.y + 2.4);
-      T.p2 = new THREE.Vector3(); T.l2 = new THREE.Vector3();
-    }
     this.dir.scene = this.tail.shot;
     this.dir.cut();
   }
@@ -1370,13 +1364,12 @@ export class GronnFight {
     if (this.dir.scene !== S) { this.tail = null; return; }
     T.t += rdt;
     if (G.state === 'hurled') T.at.copy(G.c); else { T.at.lerp(G.root.position, 1 - Math.exp(-8 * rdt)); T.end += rdt; }
-    // Дожимал ЛКМ — отлёт всё равно виден
-    const skip = T.t > 0.3 && ((input.punch && (!T.hard || T.t > 0.95)) || input.dash || (input.boost && input.moveZ > 0));
+    const skip = T.t > 0.3 && (input.punch || input.dash || (input.boost && input.moveZ > 0));
     if (skip || T.end > 0.6 || this.heroDown || this.duo.on || !G.alive || T.t > 5) { this.tailOff(); return; }
     // Летит — камера за ним; падает — обгоняет и смотрит назад: борозда, а за ней пробитые дома
     const k = smoothstep(T.hold, T.hold + T.go, T.t), A = G.far, late = !A || A.sk || A.t > A.T * 0.82;
     T.near = (T.near ?? 0) + ((late ? 1 : 0) - (T.near ?? 0)) * (1 - Math.exp(-(late ? 4.2 : 1) * rdt));
-    const n = T.near, a = lerp(0.3, 2.35, n), far = T.hard ? 1 - smoothstep(T.hold + 0.1, T.hold + T.go + 0.2, T.t) : 0, r = lerp(6 + 9 * far, 6.2, n), up = lerp(0.9, 1.5, n);
+    const n = T.near, a = lerp(0.3, 2.35, n), far = T.hard ? 1 - smoothstep(0.26, 0.7, T.t) : 0, r = lerp(6 + 9 * far, 6.2, n), up = lerp(0.9, 1.5, n);
     _r.crossVectors(UP, T.d).normalize();
     const put = (R, u) => _p.copy(T.at).addScaledVector(T.d, -Math.cos(a) * R).addScaledVector(_r, Math.sin(a) * R * T.side).addScaledVector(UP, u);
     // Внутри дома — ближе к пробитой дыре
@@ -1384,14 +1377,9 @@ export class GronnFight {
     T.in += ((tight ? 0.45 : 1) - T.in) * (1 - Math.exp(-(tight ? 26 : 5) * rdt));
     put(r * T.in, up * T.in);
     _p.y = Math.max(_p.y, this.ground(_p.x, _p.z) + 0.5);
-    let p0 = T.p0, l0 = T.l0, f0 = T.f0;
-    if (T.p1) {
-      const w = 1 - (1 - Math.min(1, T.t / 0.13)) ** 3;
-      p0 = T.p2.lerpVectors(T.p0, T.p1, w); l0 = T.l2.lerpVectors(T.l0, T.l1, w); f0 = lerp(T.f0, 70, w);
-    }
-    S.pos.lerpVectors(p0, _p, k);
-    S.look.lerpVectors(l0, _v.copy(T.at).addScaledVector(T.d, lerp(1.6, -0.6, n)), smoothstep(T.hold, T.hold + T.go * 0.76, T.t));
-    S.fov = lerp(f0, lerp(62 + 16 * far, 48, n), k);
+    S.pos.lerpVectors(T.p0, _p, k);
+    S.look.lerpVectors(T.l0, _v.copy(T.at).addScaledVector(T.d, lerp(1.6, -0.6, n)), smoothstep(T.hold * 0.4, T.hold + T.go * 0.76, T.t));
+    S.fov = lerp(T.f0, lerp(62 + 16 * far, 48, n), k);
     S.roll = 0.04 * T.side * (1 - n) * k;
   }
 
@@ -1961,7 +1949,6 @@ export class GronnFight {
     if (this.trade) { this.tradeTick(dt, input); input.heavyHeld = input.grab = input.spin = input.dash = false; this.duo.tick(dt); return; }
     // Герой ждёт с занесённым домом: швырнуть, бросить, рвануть или улететь можно сразу
     if (this.kit.maul.dazed && this.duo.on && this.duo.t > 0.5 && (input.grab || input.interact || input.spin || input.dash || (input.boost && input.moveZ > 0))) this.duo.finish();
-    if (this.kit.waiting && (input.dash || (input.boost && input.moveZ > 0))) { this.duo.data.miss = true; this.duo.finish(); }
     if (this.duo.on) {
       // Рывок в последний миг: кулак уже идёт
       if (this.lead && this.duo.t < -0.02 && input.dash && !this.heroDown) {
