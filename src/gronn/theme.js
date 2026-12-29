@@ -399,7 +399,7 @@ export class GronnTheme {
     comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.02; comp.release.value = 0.35; comp.knee.value = 12;
     const limit = ctx.createDynamicsCompressor();
     limit.threshold.value = -4; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.1; limit.knee.value = 0;
-    this.bus.connect(this.duckG).connect(comp).connect(limit).connect(A.muffle);
+    this.bus.connect(this.duckG).connect(comp).connect(limit).connect(A.musicOut);
     for (const k of Object.keys(STEMS)) {
       const g = ctx.createGain();
       g.gain.value = 0;

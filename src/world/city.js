@@ -1630,7 +1630,7 @@ function createBuildingMaterial() {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = mat.userData.uNight;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vBPos;\nvarying vec3 vBNrm;\nvarying vec2 vEdge;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBPos;\nvarying vec3 vBNrm;\nvarying vec2 vEdge;\nvarying float vStyle;')
       .replace('#include <project_vertex>', `#include <project_vertex>
         {
           vec4 bp = vec4(transformed, 1.0);
@@ -1647,6 +1647,14 @@ function createBuildingMaterial() {
             vEdge = vec2(9.0);
           #endif
           vBNrm = normalize(bn);
+          // Случайное число дома по цвету — на вершинах: в пикселе крошечная погрешность интерполяции
+          // цвета меняла его, и у части домов окна рвались «зубцами» между двумя типами фасада
+          vec3 sc = vec3(0.6);
+          #if defined(USE_INSTANCING_COLOR) || defined(USE_COLOR)
+            sc = vColor.rgb;
+          #endif
+          sc /= max(max(sc.r, sc.g), sc.b) + 1e-3;
+          vStyle = fract(sin(dot(sc, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
         }`);
 
     shader.fragmentShader = shader.fragmentShader
@@ -1654,6 +1662,7 @@ function createBuildingMaterial() {
         varying vec3 vBPos;
         varying vec3 vBNrm;
         varying vec2 vEdge;
+        varying float vStyle;
         uniform float uNight;
         float bh21(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -1676,10 +1685,9 @@ function createBuildingMaterial() {
             bc = vColor.rgb;
           #endif
           vec3 nc = bc / (max(max(bc.r, bc.g), bc.b) + 1e-3);
-          float styleRnd = fract(sin(dot(nc, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
           isGlass = step(1.12, nc.b / max(nc.r, 0.01));
           float isBrick = step(1.25, nc.r / max(nc.g, 0.01)) * (1.0 - isGlass);
-          float isRes = (1.0 - isGlass) * (1.0 - isBrick) * step(0.5, styleRnd);
+          float isRes = (1.0 - isGlass) * (1.0 - isBrick) * step(0.5, vStyle);
           float isOffice = (1.0 - isGlass) * (1.0 - isBrick) * (1.0 - isRes);
 
           vec2 cellSize = mix(vec2(3.0, 3.6), vec2(1.6, 3.6), isGlass);

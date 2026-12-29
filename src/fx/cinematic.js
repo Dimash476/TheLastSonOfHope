@@ -12,6 +12,10 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 // униформ копирует ссылку на такой объект, поэтому изменение здесь видно сразу во всех шейдерах.
 export const SUN_FOG = { dir: { x: 0, y: 1, z: 0 }, color: { x: 0, y: 0, z: 0 } };
 
+// Рассеяние в воздухе для новой графики (gfx/index.js): x — сила (0 — прежний туман),
+// y — плотность чистого воздуха (Рэлей: синий рассеивается сильнее, даль голубеет), z — влага и пыль у земли (Ми), 1/м
+export const AERO = { x: 0, y: 0, z: 0, w: 0 };
+
 // Вызывать до первой отрисовки
 export function installSunFog() {
   for (const name in THREE.ShaderLib) {
@@ -19,6 +23,7 @@ export function installSunFog() {
     if (!lib.uniforms || !lib.uniforms.fogColor) continue;
     lib.uniforms.fogSunDir = { value: SUN_FOG.dir };
     lib.uniforms.fogSunColor = { value: SUN_FOG.color };
+    lib.uniforms.fogAero = { value: AERO };
   }
   const C = THREE.ShaderChunk;
   C.fog_pars_vertex = '#ifdef USE_FOG\n  varying float vFogDepth;\n  varying vec3 vFogDir;\n#endif';
@@ -27,6 +32,7 @@ export function installSunFog() {
     uniform vec3 fogColor;
     uniform vec3 fogSunDir;
     uniform vec3 fogSunColor;
+    uniform vec4 fogAero;
     varying float vFogDepth;
     varying vec3 vFogDir;
     #ifdef FOG_EXP2
@@ -46,7 +52,17 @@ export function installSunFog() {
     vec3 fDir = vFogDir / max(length(vFogDir), 1e-4);
     float sunDot = max(dot(fDir, fogSunDir), 0.0);
     vec3 fogCol = fogColor + fogSunColor * (pow(sunDot, 6.0) * 0.5 + pow(sunDot, 40.0) * 0.7);
-    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
+    vec3 fogK3 = vec3( fogFactor );
+    if ( fogAero.x > 0.0 ) {
+      // Воздух редеет с высотой: путь луча сквозь два слоя (чистый воздух — 8 км, дымка — 1,2 км).
+      // Каналы гаснут по-разному — дальние горы голубеют, а вблизи цвет чистый
+      float fL = length( vFogDir ), fy = fDir.y;
+      vec2 fH = vec2( 8000.0, 1200.0 ), fa = exp( - max( vec2( cameraPosition.y ), -200.0 ) / fH ), fq = clamp( fy * fL / fH, -40.0, 40.0 );
+      vec2 fI = fa * vec2( abs( fq.x ) < 1e-3 ? 1.0 : ( 1.0 - exp( - fq.x ) ) / fq.x, abs( fq.y ) < 1e-3 ? 1.0 : ( 1.0 - exp( - fq.y ) ) / fq.y ) * fL;
+      vec3 fTau = vec3( 5.8e-6, 13.5e-6, 33.1e-6 ) * fogAero.y * fI.x + fogAero.z * fI.y;
+      fogK3 = mix( fogK3, 1.0 - exp( - min( fTau, vec3( 40.0 ) ) ), fogAero.x );
+    }
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogK3 );
   #endif`;
 }
 

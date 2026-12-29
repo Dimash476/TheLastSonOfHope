@@ -945,6 +945,9 @@ export async function farHeights(pts) {
   return out;
 }
 
+// Новая графика подставляет сюда свою высоту гор: гладкие склоны с ложбинами вместо треугольников сетки
+// (gfx/terrain.js). fn(x, z, fx, fz, h): место, оно же в клетках, высота по прежней триангуляции. null — всё как раньше
+export const HI = { fn: null };
 export function sampleTerrain(x, z) {
   const N = TERRAIN_RES, size = WORLD.terrainSize;
   const fx = clamp((x / size + 0.5) * N, 0, N - 0.001), fz = clamp((z / size + 0.5) * N, 0, N - 0.001);
@@ -952,7 +955,8 @@ export function sampleTerrain(x, z) {
   const A = terrainHeights, W = N + 1;
   // Та же триангуляция, что у PlaneGeometry
   const h00 = A[j * W + i], h10 = A[j * W + i + 1], h01 = A[(j + 1) * W + i], h11 = A[(j + 1) * W + i + 1];
-  return u + v <= 1 ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+  const h = u + v <= 1 ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+  return HI.fn ? HI.fn(x, z, fx, fz, h) : h;
 }
 
 // Центр русла и полуширина реки в точке x (в приморском городе река прямая)

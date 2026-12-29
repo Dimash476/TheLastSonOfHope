@@ -1657,7 +1657,7 @@ export class StoryScore {
       // Мягкий «клей»: ловит только пики, динамику не давит
       const limit = A.ctx.createDynamicsCompressor();
       limit.threshold.value = -4; limit.knee.value = 8; limit.ratio.value = 5; limit.attack.value = 0.004; limit.release.value = 0.25;
-      this.out.connect(limit).connect(A.muffle);
+      this.out.connect(limit).connect(A.musicOut);
     }
     return this.out;
   }

@@ -81,6 +81,8 @@ export class Particles {
   // opts: size [min,max], speed, life [min,max], delay, rise (м/с² вверх), gravity, flat (разлёт по земле), color, dir, alpha,
   // plume (дым столбом: плотность держится почти до конца жизни, а не тает сразу)
   burst(pos, count, opts = {}) {
+    // Новая графика: частицы живут на видеокарте (gfx/puffs.js), и их больше
+    if (this.gpu?.on) { this.gpu.burst(pos, Math.ceil(count * this.gpu.more), opts, this.baseColor); return; }
     const [smin, smax] = opts.size || [1, 3];
     const [lmin, lmax] = opts.life || [0.5, 1.5];
     const speed = opts.speed ?? 5;
@@ -136,11 +138,14 @@ export class Particles {
   }
 
   update(dt) {
+    if (this.gpu) { this.gpu.update(dt); if (this.gpu.on && !this.live) return; }
     const drag = Math.exp(-this.drag * dt);
     const floor = 0.3 - this.origin.y;   // земля города (y = 0,3) в своих координатах
+    this.live = false;
     for (let i = 0; i < this.max; i++) {
       const ml = this.maxLife[i];
       if (ml <= 0) continue;
+      this.live = true;
       if (this.delay[i] > 0) { this.delay[i] -= dt; continue; }
       const t = (this.life[i] += dt) / ml;
       if (t >= 1) { this.maxLife[i] = 0; this.aAlpha[i] = 0; this.aSize[i] = 0; continue; }
@@ -156,5 +161,5 @@ export class Particles {
     a.position.needsUpdate = a.aSize.needsUpdate = a.aAlpha.needsUpdate = a.aColor.needsUpdate = true;
   }
 
-  clear() { this.maxLife.fill(0); this.aAlpha.fill(0); }
+  clear() { this.maxLife.fill(0); this.aAlpha.fill(0); this.gpu?.clear(); }
 }

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { damp, smoothstep, clamp } from './utils.js';
 import { BODIES } from './world/bodies.js';
+import { HI, groundHeight } from './world/layout.js';
+import { WORLD } from './config.js';
 
 const _b = new THREE.Vector3();
 const _f = new THREE.Vector3();
@@ -84,6 +86,8 @@ export class ThirdPersonCamera {
         if (l < b.r + 0.4) pos.copy(b.c).addScaledVector(_b, (b.r + 0.4) / l);
       }
     }
+    // Новый рельеф (gfx/terrain.js) неровный: на склоне камера не должна уходить под землю
+    if (HI.fn && !map.active && pos.y < 9000 && Math.max(Math.abs(pos.x), Math.abs(pos.z)) < WORLD.terrainSize / 2) pos.y = Math.max(pos.y, groundHeight(pos.x, pos.z) + 0.7);
     pos.add(shake);
     this.camera.position.copy(pos);
     this.camera.lookAt(pos.clone().add(this.direction));

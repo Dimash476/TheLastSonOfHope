@@ -221,6 +221,17 @@ export class Trees {
     });
   }
 
+  // Рельеф подменили (новая графика): лес встаёт на новую землю
+  reseat() {
+    for (const l of this.cells.values()) for (const t of l) {
+      if (!t.forest) continue;
+      const y = groundHeight(t.x, t.z) - 0.5;
+      if (Math.abs(y - t.y) < 0.02) continue;
+      t.y = y;
+      if (t.alive) this.write(t);
+    }
+  }
+
   hit(center, radius, vel) {
     let any = false;
     this.near(center.x, center.z, radius + 0.6, (t) => {

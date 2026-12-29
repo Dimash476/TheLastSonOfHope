@@ -7,7 +7,7 @@
 
 const SPEED_OF_SOUND = 343;
 // Громкость своей музыки из music/: идёт мимо общего выхода, поэтому равняется на эффекты отдельно
-export const MUSIC_VOLUME = 0.55;
+const MUSIC_VOLUME = 0.55;
 // Дистанции «шин»: звук идёт в ближайшую по расстоянию (постоянные каналы, без лишних узлов)
 const BUS_DIST = [0, 30, 70, 150, 300, 600, 1200, 2500];
 // Потолок одновременных звуков: при 200 обрушение квартала забивало звуковой поток, и звук трещал
@@ -65,6 +65,8 @@ export class GameAudio {
     this.music = null;
     this.musicDuck = 0;      // 0..1: насколько своя музыка ушла под громкий звук мира (duckMusic)
     this.musicDuckEnd = 0;
+    this.volAll = 1;         // громкость из настроек, 0..1: общая и музыка
+    this.volMusic = 1;
     this.listener = null; // позиция камеры (Vector3), задаётся снаружи
     this.listenerRight = null; // направление «вправо» от камеры — для панорамы
     this.voices = 0;
@@ -158,12 +160,29 @@ export class GameAudio {
     // Общий фильтр на выходе: в замедлении времени звук «под водой»
     if (!this.muffle) {
       this.muffle = ctx.createBiquadFilter(); this.muffle.type = 'lowpass'; this.muffle.frequency.value = 20000; this.muffle.Q.value = 0.7;
-      this.muffle.connect(ctx.destination);
+      // Громкость из настроек: общая — на самом выходе, музыка — своим каналом перед общим фильтром
+      this.outGain = ctx.createGain();
+      this.musicOut = ctx.createGain();
+      this.musicOut.connect(this.muffle);
+      this.muffle.connect(this.outGain).connect(ctx.destination);
+      this.setVolumes(this.volAll, this.volMusic);
     }
     this.master.connect(this.outPre).connect(drive).connect(low).connect(body).connect(presence).connect(glue).connect(limiter).connect(this.muffle);
     this.outChain = [this.master, this.outPre, drive, low, body, presence, glue, limiter];
     this.applyHeavy();
   }
+
+  // Громкость из настроек (0..1 на ползунке). Ухо слышит неравномерно, поэтому усиление — квадрат
+  setVolumes(all, music) {
+    this.volAll = all; this.volMusic = music;
+    if (this.ctx && this.outGain) {
+      this.outGain.gain.setTargetAtTime(all * all, this.ctx.currentTime, 0.03);
+      this.musicOut.gain.setTargetAtTime(music * music, this.ctx.currentTime, 0.03);
+    }
+    if (this.music) this.music.volume = this.trackVolume();
+  }
+  // Треки из music/ идут мимо общего выхода — обе громкости считаем здесь; k — приглушение 0..1
+  trackVolume(k = 1) { return MUSIC_VOLUME * k * (this.volAll * this.volMusic) ** 2; }
 
   // Режим большого боя: выход жёстче — перегруз сильнее, низ шире, компрессор плотнее
   setHeavy(on) {
@@ -684,7 +703,7 @@ export class GameAudio {
     this.players ||= {};
     if (!this.players[url]) {
       const m = this.players[url] = new Audio(url);
-      m.volume = MUSIC_VOLUME;
+      m.volume = this.trackVolume(1 - this.musicDuck);
       m.addEventListener('ended', () => { m.currentTime = 0; this.playTrack(this.trackIndex + 1); });
     }
     this.music = this.players[url];
@@ -1053,7 +1072,7 @@ export class GameAudio {
     const mdt = Math.min(0.1, t - (this.musicT || t));
     this.musicT = t;
     if (t > this.musicDuckEnd) this.musicDuck = Math.max(0, this.musicDuck - mdt / 1.5);
-    if (this.music) this.music.volume = MUSIC_VOLUME * (1 - this.musicDuck);
+    if (this.music) this.music.volume = this.trackVolume(1 - this.musicDuck);
     this.updateAmbience(paused);
     if (paused) {
       this.setCharge(0);

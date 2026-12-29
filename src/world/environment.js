@@ -541,6 +541,7 @@ export class Environment {
       skyCopy.material.uniforms[k].value = v.clone ? v.clone() : v;
     }
     skyScene.add(skyCopy);
+    this.envHook?.(skyScene);   // новая графика: свет от земли и зарево города (gfx/index.js)
     if (this.envRT) this.envRT.dispose();
     this.envRT = pmrem.fromScene(skyScene, 0, 0.1, 2000);
     this.scene.environment = this.envRT.texture;

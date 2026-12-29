@@ -147,11 +147,11 @@ kbd {
   color: #1a1408; background: #f2c14e; border-radius: 10px; text-transform: uppercase;
 }
 #pause-btns { display: flex; gap: 14px; justify-content: center; }
-#menu-btn {
+#menu-btn, #settings-btn {
   margin-top: 32px; padding: 14px 30px; font-size: 15px; font-weight: 700; letter-spacing: 2px; cursor: pointer;
   color: #cfe9e1; background: transparent; border: 1px solid rgba(63, 224, 176, 0.5); border-radius: 6px; text-transform: uppercase;
 }
-#menu-btn:hover { border-color: #3fe0b0; color: #fff; }
+#menu-btn:hover, #settings-btn:hover { border-color: #3fe0b0; color: #fff; }
 /* Облик героя на паузе */
 #wardrobe { margin-top: 26px; }
 #wardrobe.hidden { display: none; }
@@ -167,6 +167,36 @@ kbd {
 /* Сложность Вторжения: в меню и на паузе */
 .difficulty { margin-top: 18px; flex-basis: 100%; }
 .difficulty.hidden { display: none; }
+
+/* Настройки: панель слева, справа видна игра — смена графики сразу на глазах */
+.settings-open { flex-basis: 100%; margin-top: 6px; }
+.settings-open button, .set-foot button {
+  padding: 11px 30px; font-size: 14px; font-weight: 700; letter-spacing: 2px; cursor: pointer; font-family: inherit; text-transform: uppercase;
+  color: #cfe9e1; background: rgba(14, 22, 30, 0.6); border: 1px solid rgba(63, 224, 176, 0.5); border-radius: 6px;
+}
+.settings-open button:hover, .set-foot button:hover { border-color: #3fe0b0; color: #fff; }
+#overlay.in-settings { justify-content: flex-start; background: linear-gradient(90deg, rgba(4, 8, 14, 0.9) 0, rgba(4, 8, 14, 0.82) 420px, rgba(4, 8, 14, 0) 640px); }
+#overlay.in-settings h1, #overlay.in-settings .sub, #overlay.in-settings #loading, #overlay.in-settings .hint, #overlay.in-settings .credits { display: none; }
+#overlay.in-settings .panel { text-align: left; }
+#settings { width: min(400px, calc(100vw - 48px)); max-height: 100vh; overflow-y: auto; box-sizing: border-box; margin-left: clamp(24px, 4vw, 64px); padding: 20px 8px 20px 0; }
+#settings.hidden { display: none; }
+#settings h2 { margin: 0; font-size: 30px; font-weight: 900; letter-spacing: 3px; text-transform: uppercase; color: #3fe0b0; }
+.set-group { margin-top: 24px; }
+#settings .wardrobe-btns { justify-content: flex-start; }
+#settings-gfx-note { margin-top: 10px; min-height: 38px; font-size: 13px; line-height: 1.45; opacity: 0.75; }
+.set-row { display: grid; grid-template-columns: 140px 1fr 48px; align-items: center; gap: 14px; margin-top: 12px; font-size: 14px; }
+.set-row span { text-align: right; font-variant-numeric: tabular-nums; opacity: 0.8; }
+.set-row input {
+  appearance: none; -webkit-appearance: none; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer;
+}
+.set-row input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, #3fe0b0 var(--p, 0%), rgba(207, 233, 225, 0.25) var(--p, 0%)); }
+.set-row input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #e8f4f0; }
+.set-row input::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(207, 233, 225, 0.25); }
+.set-row input::-moz-range-progress { height: 4px; border-radius: 2px; background: #3fe0b0; }
+.set-row input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #e8f4f0; }
+#settings button:focus-visible, .set-row input:focus-visible { outline: 2px solid #7af0cc; outline-offset: 3px; }
+.set-foot { display: flex; gap: 12px; margin-top: 30px; }
+#settings-reset { border-color: rgba(207, 233, 225, 0.25); }
 
 /* ---------- Битва с боссом ---------- */
 .mode.boss { border-color: rgba(255, 140, 60, 0.45); }

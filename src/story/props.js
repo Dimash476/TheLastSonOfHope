@@ -628,7 +628,7 @@ export class Trail {
     this.mat = new THREE.ShaderMaterial({
       uniforms: { uColor: { value: color.clone() }, uK: { value: 1 } },
       vertexShader: 'attribute float aA, aS; varying float vA, vS; void main() { vA = aA; vS = aS; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'uniform vec3 uColor; uniform float uK; varying float vA, vS; void main() { float e = 1.0 - vS * vS; float a = vA * uK * e * (0.55 + 0.9 * e * e * e); if (a < 0.003) discard; gl_FragColor = vec4(uColor * a, a); }',
+      fragmentShader: 'uniform vec3 uColor; uniform float uK; varying float vA, vS; void main() { float e = max(1.0 - vS * vS, 0.0); float a = clamp(vA, 0.0, 1.0) * uK * e * (0.55 + 0.9 * e * e * e); if (a < 0.003) discard; gl_FragColor = vec4(uColor * a, a); }',
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false,
     });
     this.mesh = new THREE.Mesh(geo, this.mat);

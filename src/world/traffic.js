@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CITY, TRAFFIC, DEBRIS } from '../config.js';
-import { HALF, isBridgeRoad, BIG_PARK, BEACH, inMega, roadAt } from './layout.js';
+import { HALF, isBridgeRoad, BIG_PARK, BEACH, inMega, roadAt, coastX } from './layout.js';
 import { VEHICLE_TYPES, createVehicleMaterial } from './vehicles.js';
 import { createGlowPoolMaterial } from './props.js';
 
@@ -70,6 +70,8 @@ export class Traffic {
     if (mx > BIG_PARK.minX && mx < BIG_PARK.maxX && mz > BIG_PARK.minZ && mz < BIG_PARK.maxZ) return false;
     // ...и внутри мега-площадей (дороги по периметру остаются)
     if (inMega(mx, mz, 1)) return false;
+    // Сетка кварталов шире суши: восточнее берега дорог нет, иначе машины едут по дну моря
+    if (mx > coastX(mz) - 5) return false;
     // По пляжу машины не ездят
     if (mx > BEACH.x0 && mz > BEACH.minZ && mz < BEACH.maxZ) return false;
     // Среди природы (пустые кварталы по обе стороны) и в море дорог нет

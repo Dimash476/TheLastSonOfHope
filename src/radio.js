@@ -411,10 +411,11 @@ export class Radio {
     if (this.masterRef !== a.master) this.connectOut();
     const now = a.ctx.currentTime;
     if (this.switchT > 0) this.switchT -= dt;
-    const vol = playing ? 0.085 * Math.min(1, sig * 1.4) : 0;
+    const own = a.volMusic * a.volMusic;   // громкость музыки из настроек
+    const vol = playing ? 0.085 * Math.min(1, sig * 1.4) * own : 0;
     this.bus.gain.setTargetAtTime(vol, now, playing ? 0.4 : 0.25);
     this.lp.frequency.setTargetAtTime(2400 + 8600 * sig, now, 0.3);
-    const hiss = playing ? 0.012 * (1 - sig) + (this.switchT > 0 ? 0.03 : 0) : 0;
+    const hiss = playing ? (0.012 * (1 - sig) + (this.switchT > 0 ? 0.03 : 0)) * own : 0;
     this.hiss.gain.setTargetAtTime(hiss, now, 0.08);
     this.duck.gain.setTargetAtTime(this.newsT > 0 ? 0.35 : 1, now, 0.25);
     // Ноты станции

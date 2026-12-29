@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { MUSIC_VOLUME } from './audio.js';
 import { BIG_PARK, POND, RIVER_Z, RIVER_HALF_W, PLANE_HALF, CORE_PLANE, cityD, HALF, DISTRICTS, BLOCK, blockAt, forestMask, sampleTerrain, islandSample, cityShape, URBAN_K } from './world/layout.js';
 
 // Живые голоса мира поверх soundscape: всё синтезируется, без файлов.
@@ -329,7 +328,7 @@ export class WildSound {
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 18000; lp.Q.value = 0.5;
     const gain = ctx.createGain(); gain.gain.value = 0;
     const pan = ctx.createStereoPanner();
-    src.connect(lp).connect(gain).connect(pan).connect(this.a.muffle || ctx.destination);
+    src.connect(lp).connect(gain).connect(pan).connect(this.a.musicOut || ctx.destination);
     // Анализ басов — до громкости, чтобы ритм ловился на любом расстоянии
     const an = ctx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.2;
     src.connect(an);
@@ -363,7 +362,7 @@ export class WildSound {
     // Замедление времени (V) тянет и музыку — ниже и медленнее
     T.el.playbackRate = Math.max(0.5, Math.min(1, slow));
     // Своя музыка (M) отходит на второй план
-    if (this.a.music) this.a.music.volume = MUSIC_VOLUME * (1 - 0.95 * T.k);
+    if (this.a.music) this.a.music.volume = this.a.trackVolume(1 - 0.95 * T.k);
     // Удары баса: всплеск энергии низов над средним уровнем
     let kick = false;
     if (!T.el.paused) {

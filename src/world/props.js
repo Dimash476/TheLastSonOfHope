@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY } from '../config.js';
-import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, inMega, riverZAt, riverHWAt, urbanAt } from './layout.js';
+import { HALF, RIVER_Z, RIVER_HALF_W, BIG_PARK, inMega, riverZAt, riverHWAt, urbanAt, coastX } from './layout.js';
 
 const CELL = 60;
 const CHUNK = 200;
@@ -74,6 +74,7 @@ export class Props {
   }
 
   addLamp(groups, x, z, rot) {
+    if (x > coastX(z) - 5) return;   // сетка кварталов шире суши: в море и на острове уличных фонарей нет
     const L = { x, z, rot, alive: true, index: this.lamps.length };
     this.lamps.push(L);
     const key = Math.floor(x / CHUNK) * 1000 + Math.floor(z / CHUNK);

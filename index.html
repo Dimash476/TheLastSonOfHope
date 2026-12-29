@@ -61,7 +61,7 @@
       <kbd>P</kbd> фоторежим · <kbd>V</kbd> замедление времени · <kbd>O</kbd> вид от первого лица<br />
       <kbd>T</kbd> время суток · <kbd>U</kbd> погода<br />
       <kbd>Ctrl</kbd> управление: ПК / камера (жесты с веб-камеры)<br />
-      <kbd>G</kbd> качество графики · <kbd>K</kbd> восстановить город и вернуться на Землю · <kbd>Esc</kbd> пауза (там же — облик: костюм, форма спасателя, тёмная форма Ксаррона, боди Ксаррона)<br />
+      <kbd>G</kbd> качество графики · <kbd>L</kbd> новая графика: вкл/выкл (она же — в настройках на паузе) · <kbd>K</kbd> восстановить город и вернуться на Землю · <kbd>Esc</kbd> пауза (там же — настройки и облик: костюм, форма спасателя, тёмная форма Ксаррона, боди Ксаррона)<br />
       <span class="dim">Во Вторжении: <kbd>ЛКМ</kbd> — герой сам долетает до врага и бьёт; каждый следующий удар серии — новое нажатие, пока враг не собрался<br />
       Вместе с <kbd>ЛКМ</kbd>: <kbd>A</kbd>/<kbd>D</kbd> боковой · <kbd>S</kbd> с разворота · <kbd>Space</kbd> снизу · <kbd>C</kbd> сверху · <kbd>Shift</kbd> плечом с разгона, если враг не вплотную · <kbd>ПКМ</kbd> держать — супер-удар<br />
       Комбо — цифра и <kbd>ЛКМ</kbd>: <kbd>1</kbd> «Метеор» (подбросить, жонглировать ударами, шквал на сверхскорости, молотом в землю) · <kbd>2</kbd> «Шквал» (десять ударов со всех сторон, раскрутка, бросок, встреча плечом, удар вниз) · <kbd>3</kbd> «Юпитер» (вихрь-воронка вокруг цели, мимо Луны к Юпитеру и обратно огненным шаром: яма, волна по городу, трещины) · <kbd>4</kbd> «Таран» (разгон по городу и удар задом) · <kbd>5</kbd> «Пинбол» (от высотки к высотке насквозь, последний — сверху в землю; только в городе); без паузы между комбо<br />
@@ -167,6 +167,7 @@
           <div class="mode-title">Сюжет</div>
           <div class="mode-desc">История Адриана: кто он, откуда пришёл и что ему предстоит. Готов пролог «Ночь перед присягой», главы — в работе.</div>
         </button>
+        <div class="settings-open"><button data-open-settings="main">Настройки</button></div>
         <!-- Сложность Вторжения: здесь и на паузе во Вторжении; помнится в браузере -->
         <div class="difficulty">
           <div class="wardrobe-head">Сложность Вторжения</div>
@@ -198,6 +199,7 @@
       <div id="pause-btns" class="hidden">
         <button id="play-btn">Продолжить</button>
         <button id="menu-btn">Главное меню</button>
+        <button id="settings-btn" data-open-settings="pause">Настройки</button>
       </div>
       <!-- Облик героя: на паузе -->
       <div id="wardrobe" class="hidden">
@@ -216,6 +218,39 @@
           <button data-diff="easy">Лёгкая</button>
           <button data-diff="normal">Обычная</button>
           <button data-diff="hard">Тяжёлая</button>
+        </div>
+      </div>
+      <!-- Настройки: из меню и с паузы (src/settings.js) -->
+      <div id="settings" class="hidden">
+        <h2>Настройки</h2>
+        <div class="set-group">
+          <div class="wardrobe-head">Графика</div>
+          <div class="wardrobe-btns">
+            <button data-gfx="new">Новая</button>
+            <button data-gfx="old">Прежняя</button>
+          </div>
+          <div id="settings-gfx-note"></div>
+        </div>
+        <div class="set-group">
+          <div class="wardrobe-head">Качество</div>
+          <div class="wardrobe-btns">
+            <button data-quality="0">Высокое</button>
+            <button data-quality="1">Среднее</button>
+            <button data-quality="2">Низкое</button>
+          </div>
+        </div>
+        <div class="set-group">
+          <div class="wardrobe-head">Звук</div>
+          <div class="set-row"><label for="set-volume">Общая громкость</label><input type="range" id="set-volume" min="0" max="100" step="5" /><span id="set-volume-out"></span></div>
+          <div class="set-row"><label for="set-music">Музыка и радио</label><input type="range" id="set-music" min="0" max="100" step="5" /><span id="set-music-out"></span></div>
+        </div>
+        <div class="set-group">
+          <div class="wardrobe-head">Управление</div>
+          <div class="set-row"><label for="set-mouse">Скорость мыши</label><input type="range" id="set-mouse" min="25" max="250" step="5" /><span id="set-mouse-out"></span></div>
+        </div>
+        <div class="set-foot">
+          <button id="settings-back">Назад</button>
+          <button id="settings-reset">По умолчанию</button>
         </div>
       </div>
       <div class="hint">Клик — захват мыши. Esc — пауза.</div>

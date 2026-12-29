@@ -54,9 +54,11 @@ import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
 import { XarronLife } from './xarron/index.js';
 import { Radio } from './radio.js';
+import { Settings } from './settings.js';
 import { Scenes } from './world/scenes.js';
 import { Campaign } from './story/campaign.js';
 import { CHAPTERS } from './story/chapters.js';
+import { SimGraphics } from './gfx/index.js';
 
 // Туман со светом солнца — до создания и компиляции материалов
 installSunFog();
@@ -161,6 +163,7 @@ function renderFrame() {
     // их матрицы обновятся, когда они появятся
     updateVisibleWorld(scene, false);
     scene.matrixWorldAutoUpdate = false;
+    gfx.beforeRender();
     composer.render();
     scene.matrixWorldAutoUpdate = true;
     return;
@@ -217,16 +220,17 @@ const impactPass = new ShaderPass({
     tDiffuse: { value: null }, uImpact: { value: 0 }, uCenter: { value: new THREE.Vector2(0.5, 0.5) },
     uSpeed: { value: 0 }, uFlash: { value: 0 }, uCharge: { value: 0 }, uSlow: { value: 0 },
     tAir: { value: null }, uAir: { value: 0 }, uFrame: { value: 0 },
+    uSpeedBlur: { value: 1 },   // сила радиального смаза на скорости: в новой графике (gfx) движение размывает свой проход
   },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse, tAir; uniform float uImpact, uSpeed, uFlash, uCharge, uSlow, uAir, uFrame; uniform vec2 uCenter; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse, tAir; uniform float uImpact, uSpeed, uFlash, uCharge, uSlow, uAir, uFrame, uSpeedBlur; uniform vec2 uCenter; varying vec2 vUv;
     void main() {
       // Волна удара в самом мире: за кромкой сжатого воздуха картинка сдвигается
       vec2 air = uAir > 0.5 ? texture2D(tAir, vUv).xy : vec2(0.0);
       vec2 uv = vUv - air;
       vec4 base = texture2D(tDiffuse, uv);
       vec2 dir = uv - uCenter;
-      float blur = uImpact * 0.06 + uSpeed * 0.035 * length(vUv - 0.5);
+      float blur = uImpact * 0.06 + uSpeed * 0.035 * uSpeedBlur * length(vUv - 0.5);
       vec3 col = base.rgb;
       if (blur > 0.0008) {
         vec3 acc = vec3(0.0);
@@ -392,6 +396,24 @@ const campaign = new Campaign(scene, world, { player, camRig, camera, hud, env, 
 // Жизнь города «как в ГТА» (сцены на улицах, радио на I): в Симуляторе и в свободном времени Сюжета после главы 2
 const townLife = () => mode === 'sim' || (mode === 'story' && campaign.free && campaign.save.done.includes(2));
 
+// Новая графика Симулятора (L — сравнить с прежней): облака, рассеяние, материалы, отражения, горы после эрозии
+// Тема боя сама подключается к audio.muffle. Чтобы её слушался ползунок «Музыка», подставляем ей канал музыки
+invasion.theme.audio = new Proxy(audio, { get: (a, k) => (k === 'muffle' ? a.musicOut : a[k]) });
+const gfx = world.gfx = new SimGraphics({ renderer, scene, camera, composer, bloom, mainPass, impactPass, env, city, props, traffic, player, trees, nature, dust, sparks, terrainFX, effects });
+gfx.firstPerson = () => camRig.first && !photo.on;
+{ const draw = bokeh.render; bokeh.render = function (...a) { gfx.hideOwn(true); draw.apply(this, a); gfx.hideOwn(false); }; }
+// Новая графика — во всех режимах; облака и горы считаются в фоне уже в меню, к началу игры всё готово
+player.model.ready.then(() => gfx.setMode(true));
+// Противники: отражаются в мокром асфальте и воде, а когда летят рядом с героем — не смазываются
+gfx.refl.foes = () => (mode === 'boss' ? [battle.titan.root] : mode === 'gronn' && gronn.gronn ? [gronn.gronn.root] : mode === 'invasion' && invasion.xarg ? [invasion.xarg.root] : []);
+const _foe = { c: null, r: 0 }, _foes = [_foe];
+function foesNow() {
+  const k = mode === 'gronn' ? gronn.gronn : mode === 'invasion' ? invasion.xarg : null;
+  if (!k?.root?.visible) return null;
+  _foe.c = k.c; _foe.r = mode === 'gronn' ? 3.8 : 2.9;
+  return _foes;
+}
+
 city.onDestroyed = () => {
   // Пока десант громит город во Вторжении, счётчика нет: это фильм
   // С Гронном счётчика тоже нет: это поединок, а не счёт
@@ -448,7 +470,7 @@ for (const b of document.querySelectorAll('[data-diff]')) {
 // Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
 let mode = null;            // 'sim' | 'boss' | 'invasion' | 'gronn' | 'story'
-// Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы
+// Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы, settings — настройки
 const showMenu = (which) => {
   $('modes').classList.toggle('hidden', which !== 'main');
   $('story-menu').classList.toggle('hidden', which !== 'story');
@@ -458,6 +480,9 @@ const showMenu = (which) => {
   $('pause-diff').classList.toggle('hidden', which !== 'pause' || mode !== 'invasion');
   fillDiff();
   $('battle-end').classList.toggle('hidden', which !== 'end');
+  $('settings').classList.toggle('hidden', which !== 'settings');
+  overlay.classList.toggle('in-settings', which === 'settings');
+  if (which === 'settings') settings.fill();
   $('story-confirm').classList.add('hidden');
   if (which === 'story') fillStoryMenu();
 };
@@ -579,6 +604,11 @@ $('story-new').addEventListener('click', () => {
 $('story-confirm-yes').addEventListener('click', () => startMode('story', { fresh: true }));
 $('story-confirm-no').addEventListener('click', () => $('story-confirm').classList.add('hidden'));
 $('story-back').addEventListener('click', () => showMenu('main'));
+// Настройки: из главного меню и с паузы, «Назад» и Esc — туда, откуда пришли
+let settingsFrom = 'main';
+for (const b of document.querySelectorAll('[data-open-settings]')) b.addEventListener('click', () => { settingsFrom = b.dataset.openSettings; showMenu('settings'); });
+$('settings-back').addEventListener('click', () => showMenu(settingsFrom));
+window.addEventListener('keydown', (e) => { if (e.code === 'Escape' && settings.open) showMenu(settingsFrom); });
 playBtn.addEventListener('click', startPlaying);
 $('end-retry').addEventListener('click', () => startMode(mode));
 $('end-menu').addEventListener('click', () => { enterMode('sim'); mode = null; showMenu('main'); });
@@ -730,7 +760,6 @@ const QUALITY = [
   { name: 'КАЧЕСТВО: СРЕДНЕЕ', pr: 1.0, shadows: true, shadowMap: 1024, bloom: true, msaa: 2 },
   { name: 'КАЧЕСТВО: НИЗКОЕ', pr: 0.75, shadows: false, shadowMap: 512, bloom: false, msaa: 0 },
 ];
-let qualityIndex = 0;
 function applyQuality(i) {
   const q = QUALITY[i];
   dyn.base = Math.min(window.devicePixelRatio, q.pr);
@@ -749,15 +778,18 @@ function applyQuality(i) {
   whiteHole.setQuality(i);
   space.setQuality(i);
   galaxy.setQuality(i);
+  gfx.setQuality(i);
   return q.name;
 }
-// Встроенная графика (Intel и т.п.) — сразу среднее качество
+// Встроенная графика (Intel и т.п.) — среднее качество, пока игрок не выбрал своё
+let autoQuality = 0;
 {
   const gl = renderer.getContext();
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
-  if (/Intel|UHD|Iris|Mali|Adreno|SwiftShader/i.test(gpu)) { qualityIndex = 1; applyQuality(1); }
+  if (/Intel|UHD|Iris|Mali|Adreno|SwiftShader/i.test(gpu)) autoQuality = 1;
 }
+const settings = new Settings({ audio, camRig, gfx, autoQuality, onQuality: applyQuality });
 // ---------------------------------------------------------------- фоторежим (P)
 // Мир замирает, камера свободно облетает героя, фильтры, снимок сохраняется в PNG
 const FILTERS = ['Без фильтра', 'Кино', 'Нуар', 'Тёплый закат', 'Винтаж', 'Холод'];
@@ -789,8 +821,9 @@ function setPhoto(on) {
   photoFilterEl.textContent = FILTERS[photo.filter];
 }
 function updatePhotoCamera(dt) {
-  photo.yaw -= input.lookDX * 0.004 + input.moveX * dt * 1.2;
-  photo.pitch = THREE.MathUtils.clamp(photo.pitch + input.lookDY * 0.004, -1.2, 1.45);
+  const look = 0.004 * settings.v.mouse;
+  photo.yaw -= input.lookDX * look + input.moveX * dt * 1.2;
+  photo.pitch = THREE.MathUtils.clamp(photo.pitch + input.lookDY * look, -1.2, 1.45);
   photo.dist = THREE.MathUtils.clamp(photo.dist * (1 - input.moveZ * dt * 1.6), 0.9, 120);
   photo.lift = THREE.MathUtils.clamp(photo.lift + input.moveY * dt * 2.5, -1.5, 40);
   _pc.copy(player.pos).setY(player.pos.y + 1.1 + photo.lift);
@@ -841,7 +874,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyI' && !paused && townLife()) hud.toast(radio.cycle());
   // Перемотка Вторжения для проверки комбо: сразу бой с генералом
   if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
-  if (e.code === 'KeyG' && !paused) { qualityIndex = (qualityIndex + 1) % QUALITY.length; hud.toast(applyQuality(qualityIndex)); }
+  // Новая графика — включить или выключить, сравнить «до» и «после» (во Вторжении L занята перемоткой, там — в настройках)
+  if (e.code === 'KeyL' && !paused && mode !== 'invasion') hud.toast(gfx.toggle());
+  if (e.code === 'KeyG' && !paused) { settings.set('quality', (settings.quality + 1) % QUALITY.length); hud.toast(QUALITY[settings.quality].name); }
 });
 
 function resetWorld(quiet = false) {
@@ -1055,7 +1090,9 @@ function step(dt, active) {
   impactPass.uniforms.uSlow.value = heavyFight()?.fx.slowK ?? 0;
   impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6);
   camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (heavyFight()?.fx.zoom ?? 0);
-  updateCinematic({ env, camera, godRays, grade, dt, quality: qualityIndex });
+  gfx.update(dt, { paused, photo: photo.on, planet: planetMap.active, region: regionAt(player.pos), stage: !!campaign.stageScene,
+    userWeather: input.cycleWeather, film: mode === 'story' && !campaign.free, smog: heavyFight()?.fx.smog || 0, foes: foesNow() });
+  updateCinematic({ env, camera, godRays, grade, dt, quality: settings.quality });
   // Гронн стоит против низкого солнца: лучи не должны съедать лица
   if (gronn.active) godRays.uniforms.uStrength.value *= gronn.raysK;
   // Лёгкая виньетка всегда (киношный кадр), сильнее — в фоторежиме и замедлении
@@ -1065,7 +1102,7 @@ function step(dt, active) {
   bloom.strength = 0.26 + env.night * 0.26;
   // Цвет кадра сцены сюжета — поверх коррекции игры; площадка, фокус, пауза музыки
   if (mode === 'story') campaign.applyGrade(grade, bloom);
-  campaign.render(paused ? 0 : dt, paused || mode !== 'story', qualityIndex >= 2);
+  campaign.render(paused ? 0 : dt, paused || mode !== 'story', settings.quality >= 2);
   audio.listener = camera.position;
   // Звуки Земли (город, птицы, сверчки, прибой) — только над земным миром: у Ксаррона, в межгалактике,
   // на картах планет, в космосе вдали от Земли и под ней высота бывает «низкой», и природа включалась там
@@ -1098,7 +1135,7 @@ frame();
 // Для отладки из консоли
 const _look = (d) => { d.normalize(); camRig.yaw = Math.atan2(-d.x, -d.z); camRig.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)); };
 window.game = {
-  scene, camera, renderer, player, city, battle, invasion, gronn, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes, campaign,
+  gfx, scene, camera, renderer, player, city, battle, invasion, gronn, hands, xarron, setControl, wild, island, axis, asteroid, debris, glass, effects, input, camRig, traffic, people, props, trees, street, air, beach, pier, nature, animals, waterlife, critters, countryside, soundscape, fire, composer, bloom, godRays, grade, env, audio, space, planetMap, blackHole, whiteHole, wormhole, galaxy, radio, scenes, campaign,
   // В межгалактику: к галактике по id (снаружи, на расстоянии d её радиусов) или в точку p (координаты галактик), для проверок
   toDeep(id = 'milky', d = 2.5, p = null) {
     const g = galaxy.galaxies.find((x) => x.id === id);

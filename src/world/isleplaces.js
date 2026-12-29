@@ -367,8 +367,13 @@ export class IslePlaces {
     this.isle.group.add(lamp);
     this.beamMat = new THREE.ShaderMaterial({
       uniforms: { uK: { value: 0 } },
-      vertexShader: 'varying float vY; void main() { vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'uniform float uK; varying float vY; void main() { gl_FragColor = vec4(vec3(1.0, 0.92, 0.7) * uK * pow(vY, 2.2) * 0.35, 1.0); }',
+      vertexShader: 'varying float vY; varying vec3 vN, vV; void main() { vY = uv.y; vN = normalMatrix * normal; vec4 m = modelViewMatrix * vec4(position, 1.0); vV = -m.xyz; gl_Position = projectionMatrix * m; }',
+      // Луч — воздух, а не картон: к краям конуса тает, у самой камеры гаснет (с галереи маяка он был белой планкой)
+      fragmentShader: `uniform float uK; varying float vY; varying vec3 vN, vV;
+        void main() {
+          float d = length(vV), e = abs(dot(normalize(vN), vV / max(d, 0.01)));
+          gl_FragColor = vec4(vec3(1.0, 0.92, 0.7) * uK * pow(max(vY, 0.0), 2.2) * 0.42 * e * e * smoothstep(6.0, 90.0, d), 1.0);
+        }`,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false,
     });
     // Конус: узкий конец у фонаря (uv.y = 1), широкий вдали

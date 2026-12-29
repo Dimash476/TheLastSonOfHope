@@ -144,7 +144,9 @@ export class Island {
           varying float vSand;
           varying vec3 vIP;
           float wetK = 0.0, foamK = 0.0;
-          float ih(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+          float ih(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          // Плавный шум: по клеткам пена и песок выходили «шахматной доской»
+          float isn(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f); return mix(mix(ih(i), ih(i + vec2(1.0, 0.0)), f.x), mix(ih(i + vec2(0.0, 1.0)), ih(i + 1.0), f.x), f.y); }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           {
             // Волна накатывает на песок и отступает: граница «языка» воды бежит вверх-вниз,
@@ -158,13 +160,13 @@ export class Island {
             if (y < wl - 25.0) discard;
             float under = 1.0 - smoothstep(edge - 0.05, edge, y);
             wetK = vSand * (1.0 - smoothstep(edge, edge + 0.9, y));
-            foamK = vSand * exp(-pow((y - edge) / 0.05, 2.0)) * (0.6 + 0.4 * ih(floor(vIP.xz * 3.0)));
+            foamK = vSand * exp(-pow((y - edge) / 0.05, 2.0)) * (0.45 + 0.55 * isn(vIP.xz * 3.0 + 4.0 * isn(vIP.xz * 0.7)));
             diffuseColor.rgb *= 1.0 - wetK * 0.32;
             // Тонкая плёнка воды на песке — бирюзовый отлив
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.85, 0.85), under * vSand * 0.6);
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.97, 0.97, 0.95), foamK);
             // Мелкое «зерно» песка
-            diffuseColor.rgb *= 0.94 + 0.08 * ih(floor(vIP.xz * 4.0)) * vSand;
+            diffuseColor.rgb *= 0.94 + 0.08 * isn(vIP.xz * 9.0) * vSand;
           }`)
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
           roughnessFactor = mix(roughnessFactor, 0.25, wetK * 0.8);`);

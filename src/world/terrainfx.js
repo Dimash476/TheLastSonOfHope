@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
-import { TERRAIN_RES, TERRAIN_TILE, terrainHeights, PLANE_HALF, islandHeight, terrainBaseRaw, cityD } from './layout.js';
+import { HI, TERRAIN_RES, TERRAIN_TILE, terrainHeights, PLANE_HALF, islandHeight, terrainBaseRaw, cityD } from './layout.js';
 
 // Разрушаемые горы вокруг города. Рельеф — общая сетка высот (по ней считают физика, глыбы,
 // деревья) и плитки environment.terrain с теми же вершинами. Гора ломается как здание:
@@ -225,7 +225,8 @@ export class TerrainFX {
     const fx = Math.min(N - 0.001, Math.max(0, (x / SIZE + 0.5) * N)), fz = Math.min(N - 0.001, Math.max(0, (z / SIZE + 0.5) * N));
     const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, A = this.H;
     const h00 = A[j * W1 + i], h10 = A[j * W1 + i + 1], h01 = A[(j + 1) * W1 + i], h11 = A[(j + 1) * W1 + i + 1];
-    return u + v <= 1 ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+    const h = u + v <= 1 ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+    return HI.fn ? HI.fn(x, z, fx, fz, h) : h;
   }
 
   // Пыль и грохот там, где герой проламывается; не чаще ~12 раз в секунду
@@ -267,6 +268,7 @@ export class TerrainFX {
       }
     }
     this.refresh(i0, j0, i1, j1);
+    this.onChange?.(i0, j0, i1, j1);
   }
 
   // Перенести прямоугольник вершин в плитки, которые он задевает (вершины на стыке есть у обеих)
@@ -295,5 +297,6 @@ export class TerrainFX {
     this.data.meadow.set(this.origMeadow);
     this.dirty = null;
     this.refresh(0, 0, N, N);
+    this.onChange?.(0, 0, N, N);
   }
 }
