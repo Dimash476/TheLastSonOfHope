@@ -395,7 +395,6 @@ export class Player {
       W.effects.flash(this.center, 25);
       W.audio?.boom(1.0, this.center.clone());
       W.effects.impactFX(0.7, null, 0.15, 10);
-      if (!W.boss?.fightOn) W.toast?.('SONIC BOOM');
       if (this.pos.y - this.groundY < 60) W.impact?.(this.center.clone(), 70, 18);
     } else if (this.supersonic && mach < 0.9) this.supersonic = false;
 

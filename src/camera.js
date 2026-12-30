@@ -97,7 +97,7 @@ export class ThirdPersonCamera {
     this.baseFov = damp(this.baseFov ?? 70, fovTarget, F?.fov ? 9 : 4, dt);
     // extraFov — толчки от ударов и «прицеливание» при зарядке
     this.camera.fov = this.baseFov + (this.extraFov || 0);
-    // От первого лица (O): глаза героя, взгляд — мышью. Голову срезает ближняя плоскость, плащ прячем.
+    // От первого лица (выбор — в настройках): глаза героя, взгляд — мышью. Голову срезает ближняя плоскость, плащ прячем.
     // Сцены Вторжения всё равно снимаются своим кадром
     const first = this.first && !this.shot;
     player.firstPerson = first;

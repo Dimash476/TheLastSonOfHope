@@ -266,10 +266,10 @@ export class Environment {
     { h: 22, elev: -16, sun: 0x9db4ff, sunI: 0.42, hemi: 0.1, fog: 0x0d1020, exposure: 0.85, night: 1 },
     { h: 24, elev: -30, sun: 0x9db4ff, sunI: 0.42, hemi: 0.1, fog: 0x0d1020, exposure: 0.85, night: 1 },
   ];
-  // Клавиша T перескакивает к следующему из этих моментов
+  // Моменты суток, которые можно выбрать в настройках
   // СУМЕРКИ — фиолетовый час: солнце уже за горизонтом, небо лиловое, зажигаются огни
   // ТРОПИКИ — особый романтический закат: персиковое, розовое, золотое и лавандовое небо,
-  // тёплая дымка, светящиеся облака; включается только клавишей T (по часам не наступает)
+  // тёплая дымка, светящиеся облака; включается только в настройках (по часам не наступает)
   static LABELS = [{ h: 7.2, name: 'УТРО' }, { h: 13, name: 'ДЕНЬ' }, { h: 18.4, name: 'ЗАКАТ' }, { h: 19.72, name: 'ТРОПИКИ', tropic: true, from: 99 }, { h: 20.7, name: 'СУМЕРКИ', from: 20.2 }, { h: 23, name: 'НОЧЬ', from: 21.6 }];
 
   static WEATHERS = [
@@ -280,18 +280,16 @@ export class Environment {
     { name: 'ГРОЗА', fog: 3.8, clouds: 640, cloudLight: 0.38, sunMul: 0.18, turbidity: 16, wet: 1, rain: 1, storm: true, deck: 0.9 },
   ];
 
-  cycleTime() {
-    const L = Environment.LABELS;
-    // После «Тропиков» — следующий по времени режим (у них тот же час, что и закат)
-    const next = (this.tropic ? L.find((l) => l.h > this.hour + 0.05 && !l.tropic) : L.find((l) => l.h > this.hour + 0.05)) || L[0];
-    this.hour = next.h;
-    this.tropic = !!next.tropic;
+  // Время суток и погода из настроек
+  setTime(name) {
+    const l = Environment.LABELS.find((x) => x.name === name);
+    this.hour = l.h;
+    this.tropic = !!l.tropic;
     if (this.tropic) this.weatherIndex = 0;   // тропический закат — ясный, с лёгкими облаками
     this.envDirty = true;
     this.applyAtmosphere();
-    return next.name;
   }
-  cycleWeather() { this.weatherIndex = (this.weatherIndex + 1) % Environment.WEATHERS.length; this.envDirty = true; this.applyAtmosphere(); return Environment.WEATHERS[this.weatherIndex].name; }
+  setWeather(i) { this.weatherIndex = i; this.envDirty = true; this.applyAtmosphere(); }
 
   // Параметры для текущего часа — смесь двух соседних опорных точек
   sampleTime(h) {

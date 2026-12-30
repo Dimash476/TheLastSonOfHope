@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>The Last son of Hope</title>
   <link rel="stylesheet" href="style.css" />
-  <!-- Шрифт титров сюжета (как three.js, приходит из сети) -->
+  <!-- Шрифты (как three.js, приходят из сети): Tektur и Exo 2 — интерфейс, остальные — титры сюжета -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tektur:wght@500;700;800&family=Exo+2:wght@300;400;500;600;700&family=Cinzel:wght@400;600&family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" />
   <script type="importmap">
     {
       "imports": {
@@ -23,73 +23,27 @@
 
   <!-- HUD -->
   <div id="hud" class="hidden">
-    <div id="crosshair"></div>
+    <!-- Прицел: звезда и разорванное кольцо; ПКМ — кольцо заряда (src/hud.js) -->
+    <svg id="crosshair" viewBox="-40 -40 80 80"><path class="star" d="M0-1C.1-.24.24-.1 1 0 .24.1.1.24 0 1-.1.24-.24.1-1 0-.24-.1-.1-.24 0-1Z" transform="scale(9)" /><circle class="ring" r="17" pathLength="100" /></svg>
+    <svg id="charge-wrap" viewBox="-40 -40 80 80"><circle class="under" r="28" /><circle id="charge-fill" r="28" pathLength="100" /></svg>
 
-    <div id="speedo">
-      <div class="label">СКОРОСТЬ</div>
-      <div id="speed-value">0</div>
-      <div class="unit" id="speed-unit">км/ч</div>
-      <div id="mach">MACH 0.00</div>
-    </div>
+    <!-- Скорость — просто число в углу -->
+    <div id="speed" class="off"><span id="speed-value">0</span><small id="speed-unit">км/ч</small></div>
+    <div id="counters"><span id="fps-value">0</span> FPS</div>
 
-    <div id="stats">
-      <div><span class="label">ВЫСОТА</span> <span id="alt-value">0 м</span></div>
-      <div><span class="label">РАЗРУШЕНО</span> <span id="destroyed-value">0</span></div>
-      <div><span class="label">FPS</span> <span id="fps-value">0</span></div>
-    </div>
-
-    <div id="charge-wrap">
-      <div class="label">СИЛА УДАРА</div>
-      <div id="charge-bar"><div id="charge-fill"></div></div>
-    </div>
-
-    <div id="help">
-      <b>Управление</b> <span class="dim">(H — скрыть)</span><br />
-      <kbd>W A S D</kbd> движение · <kbd>Мышь</kbd> камера<br />
-      <kbd>Space</kbd> вверх · <kbd>C</kbd> вниз<br />
-      <kbd>W</kbd>+<kbd>Shift</kbd> сверхскорость<br />
-      Разгон, уровень 1: <kbd>W</kbd>+<kbd>E</kbd> лёгкий · <kbd>W</kbd>+<kbd>Q</kbd> быстрее · <kbd>W</kbd>+<kbd>F</kbd> ещё быстрее (все медленнее <kbd>Shift</kbd>)<br />
-      Уровень 2: <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> · <kbd>+Q</kbd> · <kbd>+F</kbd> самый быстрый — для дальних полётов<br />
-      Уровень 3: <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> межзвёздный, 100 000 км/с в космосе (сам не тормозит — <kbd>S</kbd>)<br />
-      Уровень 4: <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> галактический (в Симуляторе и Вторжении), 5 млрд км/с в космосе, разгон плавный, отпустил — резко тормозит: из системы — сразу в галактику и дальше, к другим галактикам; в систему — лететь к метке звезды<br />
-      <kbd>B</kbd>/<kbd>ЛКМ</kbd> удар · <kbd>ПКМ</kbd> (держать) мощный удар / погладить животное рядом<br />
-      <kbd>R</kbd> схватить и швырнуть · <kbd>J</kbd> рывок<br />
-      <kbd>X</kbd> (держать) удар о землю · <kbd>Z</kbd> (держать) лазер из глаз · вместе с ним <kbd>ЛКМ</kbd> (держать) усиление<br />
-      <kbd>Y</kbd> (держать) холодное дыхание: гасит огонь, люди и машины застывают в инее, на земле и воде лёд · вместе с ним <kbd>ЛКМ</kbd> — метель<br />
-      <kbd>E</kbd> действие рядом: мяч собаке, привет людям, помочь подняться, автограф, на дороге — остановить машину ладонью; в руках — бережно поставить (и на крышу); в небе — поймать самолёт; в сценах на улицах — помочь<br />
-      <kbd>I</kbd> радио в Симуляторе: станции по кругу и новости о твоих делах (на Ксарроне — «Голос Тарвэна»)<br />
-      <kbd>P</kbd> фоторежим · <kbd>V</kbd> замедление времени · <kbd>O</kbd> вид от первого лица<br />
-      <kbd>T</kbd> время суток · <kbd>U</kbd> погода<br />
-      <kbd>Ctrl</kbd> управление: ПК / камера (жесты с веб-камеры)<br />
-      <kbd>G</kbd> качество графики · <kbd>L</kbd> новая графика: вкл/выкл (она же — в настройках на паузе) · <kbd>K</kbd> восстановить город и вернуться на Землю · <kbd>Esc</kbd> пауза (там же — настройки и облик: костюм, форма спасателя, тёмная форма Ксаррона, боди Ксаррона)<br />
-      <span class="dim">Во Вторжении: <kbd>ЛКМ</kbd> — герой сам долетает до врага и бьёт; каждый следующий удар серии — новое нажатие, пока враг не собрался<br />
-      Вместе с <kbd>ЛКМ</kbd>: <kbd>A</kbd>/<kbd>D</kbd> боковой · <kbd>S</kbd> с разворота · <kbd>Space</kbd> снизу · <kbd>C</kbd> сверху · <kbd>Shift</kbd> плечом с разгона, если враг не вплотную · <kbd>ПКМ</kbd> держать — супер-удар<br />
-      Комбо — цифра и <kbd>ЛКМ</kbd>: <kbd>1</kbd> «Метеор» (подбросить, жонглировать ударами, шквал на сверхскорости, молотом в землю) · <kbd>2</kbd> «Шквал» (десять ударов со всех сторон, раскрутка, бросок, встреча плечом, удар вниз) · <kbd>3</kbd> «Юпитер» (вихрь-воронка вокруг цели, мимо Луны к Юпитеру и обратно огненным шаром: яма, волна по городу, трещины) · <kbd>4</kbd> «Таран» (разгон по городу и удар задом) · <kbd>5</kbd> «Пинбол» (от высотки к высотке насквозь, последний — сверху в землю; только в городе); без паузы между комбо<br />
-      <kbd>L</kbd> — перемотка: сразу бой с генералом (для проверки комбо)<br />
-      <kbd>R</kbd> схватить за шею и нести (поэтому здесь <kbd>W</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> не разгоняет) · в руке: <kbd>R</kbd> отпустить · <kbd>ЛКМ</kbd>/<kbd>B</kbd> швырнуть · <kbd>F</kbd> раскрутить и швырнуть<br />
-      <kbd>F</kbd> издалека — сразу в раскрутку (поэтому здесь <kbd>W</kbd>+<kbd>F</kbd> не разгоняет) · <kbd>Shift</kbd>+<kbd>W</kbd> улететь из боя в любой момент<br />
-      <kbd>N</kbd> тема боя · <kbd>M</kbd> свой трек или пауза · <kbd>Z</kbd> в его луч — силы равны, <kbd>Z</kbd>+<kbd>ЛКМ</kbd> — продавить · <kbd>Y</kbd> холод — десант вязнет, метель вмораживает в лёд · <kbd>Tab</kbd> захват цели</span><br />
-      <span class="dim">С Гронном: вся серия <kbd>ЛКМ</kbd> проходит, только пока он открыт · рывок в миг его удара — уйти, следом <kbd>ЛКМ</kbd> — ответ · <kbd>ЛКМ</kbd> вовремя навстречу — кулак в кулак<br />
-      Изо всех сил — <kbd>ЛКМ</kbd> вместе с <kbd>A</kbd>/<kbd>D</kbd> · <kbd>S</kbd> · <kbd>Space</kbd> · <kbd>C</kbd> · <kbd>Q</kbd>: тратит силы (светлая полоса под здоровьем)<br />
-      <kbd>Shift</kbd> держать (без <kbd>W</kbd>) — блок, пока есть силы; поднять руки в миг удара — отбить · из блока <kbd>ЛКМ</kbd> — плечом · со спины и лёжа блока нет<br />
-      <kbd>R</kbd> у башни или дома — вырвать целиком и бить, как молотом: <kbd>ЛКМ</kbd> три раза — вбок, обратно и сверху (<kbd>A</kbd>/<kbd>D</kbd> — откуда начать, <kbd>S</kbd>/<kbd>C</kbd> — сразу сверху, <kbd>Space</kbd> — снизу) · <kbd>R</kbd> швырнуть · <kbd>E</kbd> бросить<br />
-      Он сидит сверху — <kbd>ЛКМ</kbd>: поймать кулак · бежит на тебя или уже несёт — <kbd>ЛКМ</kbd>: упереться ногами · летит с домом в руках — рывок или <kbd>Shift</kbd><br />
-      <kbd>R</kbd> вплотную к нему — за спину · <kbd>F</kbd> лежащего — за ногу · <kbd>X</kbd> сверху — коленями · в его хватке — <kbd>ЛКМ</kbd> · сбит — рывок · <kbd>N</kbd> музыка · <kbd>ЛКМ</kbd> в сцене — следующий кадр</span><br />
-      <span class="dim">В Сюжете: <kbd>ЛКМ</kbd> в сцене — пропустить её · <kbd>N</kbd> музыка сюжета вкл/выкл</span>
-    </div>
-
-    <!-- Битва с боссом -->
-    <div id="boss-ui" class="hidden">
-      <div id="boss-name"><span id="boss-title">КОЛОСС</span> <span id="boss-phase">ФАЗА 1</span></div>
-      <div id="boss-bar"><div id="boss-lag"></div><div id="boss-fill"></div><i style="left:33.33%"></i><i style="left:66.67%"></i></div>
-    </div>
+    <!-- Бой: всё на одной линии — герой слева, противник посередине, корабль справа. Ширину полос пишут бои; #hero-value тоже, но на экране его нет -->
     <div id="hero-ui" class="hidden">
-      <div class="hero-head"><span class="heart">♥</span> ЗДОРОВЬЕ <span id="hero-value">100 / 100</span></div>
-      <div id="hero-bar"><div id="hero-lag"></div><div id="hero-fill"></div></div>
-      <div id="hero-stamina" class="hidden"><div id="hero-stamina-fill"></div></div>
+      <svg viewBox="-50 -50 100 100"><circle r="47" fill="#c6cad2" /><circle r="42" fill="#8c1226" /><path d="M0-34C2-9 5-4 16 0 5 4 2 9 0 34-2 9-5 4-16 0-5-4-2-9 0-34Z" fill="#fff" /></svg>
+      <div class="line"><i id="hero-lag"></i><i id="hero-fill"></i></div>
+      <div id="hero-stamina" class="line hidden"><i id="hero-stamina-fill"></i></div>
+      <span id="hero-value" class="hidden"></span>
+    </div>
+    <div id="boss-ui" class="hidden">
+      <div class="head"><span id="boss-title">КОЛОСС</span><span id="boss-phase">ФАЗА 1</span></div>
+      <div class="line"><i id="boss-lag"></i><i id="boss-fill"></i></div>
     </div>
     <div id="ship-ui" class="hidden">
-      <div class="ship-head">КОРАБЛЬ КСАРРОНА</div>
+      <div class="ship-head">Корабль Ксаррона</div>
       <div id="ship-bar"><div id="ship-fill"></div></div>
     </div>
     <div id="boss-marker" class="hidden"><div class="pin"></div><span id="boss-marker-d"></span></div>
@@ -115,7 +69,7 @@
       <div id="dialog-who"></div>
       <div id="dialog-text"></div>
       <div id="dialog-options" class="hidden"></div>
-      <div id="dialog-next" class="hidden"><b>ДАЛЬШЕ ▸</b> <kbd>ЛКМ</kbd> <kbd>Пробел</kbd></div>
+      <div id="dialog-next" class="hidden"><b>Дальше</b> <kbd>ЛКМ</kbd> <kbd>Пробел</kbd></div>
       <div id="dialog-keys" class="dialog-keys hidden"><kbd>1</kbd>–<kbd>4</kbd> ответ · мышь вверх-вниз и <kbd>ЛКМ</kbd> — выбрать</div>
     </div>
 
@@ -133,129 +87,147 @@
     <div id="photo-filter">Без фильтра</div>
     <div class="photo-keys">
       <kbd>Мышь</kbd> вращать · <kbd>W</kbd>/<kbd>S</kbd>, колесо — ближе/дальше · <kbd>A</kbd>/<kbd>D</kbd> облёт · <kbd>Space</kbd>/<kbd>C</kbd> выше/ниже<br />
-      <kbd>1</kbd>–<kbd>6</kbd> фильтр · <kbd>L</kbd> кинокадр · <kbd>Enter</kbd> сохранить снимок · <kbd>H</kbd> скрыть подсказку · <kbd>P</kbd> выход
+      <kbd>1</kbd>–<kbd>6</kbd> фильтр · <kbd>L</kbd> кинокадр · <kbd>Enter</kbd> сохранить снимок · <kbd>H</kbd> скрыть подсказку · <kbd>P</kbd> назад в игру
     </div>
   </div>
   <div id="photo-flash"></div>
 
-  <!-- Start / pause screen -->
-  <div id="overlay">
-    <div class="panel">
-      <h1>THE LAST SON<br />OF HOPE</h1>
-      <div class="sub">version 4</div>
-      <div id="loading">Загрузка…</div>
-      <!-- Выбор режима -->
-      <div id="modes" class="hidden">
-        <button class="mode" id="mode-sim">
-          <div class="mode-title">Симулятор</div>
-          <div class="mode-desc">Свободная игра в живом городе: полёт до Луны, звёзд и других галактик, сила, скорость и разрушения — без правил и заданий.</div>
+  <!-- Меню, пауза, настройки, приёмы: экран — в data-screen, пункты — на орбите (src/menu.js) -->
+  <div id="overlay" data-screen="main">
+    <div class="menu-bg"></div>
+    <div class="shade"></div>
+    <svg class="orbit" viewBox="-800 -800 1600 1600"><circle r="760" /><g class="ticks"><circle r="776" /></g></svg>
+
+    <header class="brand">
+      <svg viewBox="-50 -50 100 100"><circle r="47" fill="#c6cad2" /><circle r="40" fill="#8c1226" /><path d="M0-34C2-9 5-4 16 0 5 4 2 9 0 34-2 9-5 4-16 0-5-4-2-9 0-34Z" fill="#fff" /></svg>
+      <h1>The Last Son<br />of Hope</h1>
+    </header>
+    <div id="pause-title"><b>Пауза</b><span id="pause-mode"></span></div>
+    <div id="loading">Загрузка…</div>
+
+    <!-- Выбор режима -->
+    <nav id="modes" class="orbit-nav hidden">
+      <div class="orb">
+        <button id="mode-story">
+          <span class="face" style="background-image: url(assets/ui/mode-story.jpg)"></span>
+          <span class="txt"><b>Сюжет</b><small>История Адриана: пролог и три главы</small></span>
         </button>
-        <button class="mode boss" id="mode-boss">
-          <div class="mode-title">Битва</div>
-          <div class="mode-desc">С неба падает Колосс — каменный великан с магмой внутри. Останови его, пока он не стёр город.</div>
+      </div>
+      <div class="orb">
+        <button id="mode-sim">
+          <span class="face" style="background-image: url(assets/ui/mode-sim.jpg)"></span>
+          <span class="txt"><b>Симулятор</b><small>Город, космос и другие галактики — без правил</small></span>
         </button>
-        <button class="mode invasion" id="mode-invasion">
-          <div class="mode-title">Вторжение</div>
-          <div class="mode-desc">С Ксаррона прилетает генерал Ксарг. Сначала он предложит сдаться. Откажешься — бой за Землю, от города до космоса.</div>
+      </div>
+      <div class="orb">
+        <button id="mode-boss">
+          <span class="face" style="background-image: url(assets/ui/mode-boss.jpg)"></span>
+          <span class="txt"><b>Битва</b><small>Колосс, каменный великан с магмой внутри</small></span>
         </button>
-        <button class="mode gronn" id="mode-gronn">
-          <div class="mode-title">Гронн</div>
-          <div class="mode-desc">Старейший боец Ксаррона прилетает один, раньше флота. Говорит коротко и бьёт без остановки: один из самых тяжёлых боёв.</div>
+      </div>
+      <div class="orb">
+        <button id="mode-invasion">
+          <span class="face" style="background-image: url(assets/ui/mode-invasion.jpg)"></span>
+          <span class="txt"><b>Вторжение</b><small>Генерал Ксарг и его флот</small></span>
         </button>
-        <button class="mode story" id="mode-story">
-          <span class="badge">Пролог</span>
-          <div class="mode-title">Сюжет</div>
-          <div class="mode-desc">История Адриана: кто он, откуда пришёл и что ему предстоит. Готов пролог «Ночь перед присягой», главы — в работе.</div>
+        <div class="difficulty"><button data-diff="easy">Лёгкая</button><button data-diff="normal">Обычная</button><button data-diff="hard">Тяжёлая</button></div>
+      </div>
+      <div class="orb">
+        <button id="mode-gronn">
+          <span class="face" style="background-image: url(assets/ui/mode-gronn.jpg)"></span>
+          <span class="txt"><b>Гронн</b><small>Старейший боец Ксаррона, один на один</small></span>
         </button>
-        <div class="settings-open"><button data-open-settings="main">Настройки</button></div>
-        <!-- Сложность Вторжения: здесь и на паузе во Вторжении; помнится в браузере -->
-        <div class="difficulty">
-          <div class="wardrobe-head">Сложность Вторжения</div>
-          <div class="wardrobe-btns">
-            <button data-diff="easy">Лёгкая</button>
-            <button data-diff="normal">Обычная</button>
-            <button data-diff="hard">Тяжёлая</button>
-          </div>
-        </div>
       </div>
-      <!-- Сюжет: продолжить, новая игра, главы -->
-      <div id="story-menu" class="hidden">
-        <div id="story-menu-btns">
-          <button id="story-continue"><b>Продолжить</b><span id="story-continue-sub"></span></button>
-          <button id="story-new"><b>Новая игра</b><span>с пролога</span></button>
-        </div>
-        <div id="story-confirm" class="hidden">Начать заново? Прогресс сюжета сотрётся. <button id="story-confirm-yes">Да, заново</button> <button id="story-confirm-no">Нет</button></div>
-        <div class="story-head">Главы</div>
-        <div id="story-chapters"></div>
-        <button id="story-back">Назад</button>
-      </div>
-      <!-- Итог битвы -->
-      <div id="battle-end" class="hidden">
-        <div id="end-title"></div>
-        <div id="end-sub"></div>
-        <div class="end-btns"><button id="end-retry">Ещё раз</button><button id="end-menu">Главное меню</button></div>
-      </div>
-      <!-- Пауза -->
-      <div id="pause-btns" class="hidden">
-        <button id="play-btn">Продолжить</button>
-        <button id="menu-btn">Главное меню</button>
-        <button id="settings-btn" data-open-settings="pause">Настройки</button>
-      </div>
-      <!-- Облик героя: на паузе -->
-      <div id="wardrobe" class="hidden">
-        <div class="wardrobe-head">Облик</div>
-        <div class="wardrobe-btns">
-          <button data-skin="suit">Костюм</button>
-          <button data-skin="rescue">Форма спасателя</button>
-          <button data-skin="xarron">Тёмная форма Ксаррона</button>
-          <button data-skin="bodysuit">Боди Ксаррона</button>
-        </div>
-        <div id="wardrobe-note"></div>
-      </div>
-      <div id="pause-diff" class="difficulty hidden">
-        <div class="wardrobe-head">Сложность</div>
-        <div class="wardrobe-btns">
-          <button data-diff="easy">Лёгкая</button>
-          <button data-diff="normal">Обычная</button>
-          <button data-diff="hard">Тяжёлая</button>
-        </div>
-      </div>
-      <!-- Настройки: из меню и с паузы (src/settings.js) -->
-      <div id="settings" class="hidden">
-        <h2>Настройки</h2>
-        <div class="set-group">
-          <div class="wardrobe-head">Графика</div>
-          <div class="wardrobe-btns">
-            <button data-gfx="new">Новая</button>
-            <button data-gfx="old">Прежняя</button>
-          </div>
-          <div id="settings-gfx-note"></div>
-        </div>
-        <div class="set-group">
-          <div class="wardrobe-head">Качество</div>
-          <div class="wardrobe-btns">
-            <button data-quality="0">Высокое</button>
-            <button data-quality="1">Среднее</button>
-            <button data-quality="2">Низкое</button>
-          </div>
-        </div>
-        <div class="set-group">
-          <div class="wardrobe-head">Звук</div>
-          <div class="set-row"><label for="set-volume">Общая громкость</label><input type="range" id="set-volume" min="0" max="100" step="5" /><span id="set-volume-out"></span></div>
-          <div class="set-row"><label for="set-music">Музыка и радио</label><input type="range" id="set-music" min="0" max="100" step="5" /><span id="set-music-out"></span></div>
-        </div>
-        <div class="set-group">
-          <div class="wardrobe-head">Управление</div>
-          <div class="set-row"><label for="set-mouse">Скорость мыши</label><input type="range" id="set-mouse" min="25" max="250" step="5" /><span id="set-mouse-out"></span></div>
-        </div>
-        <div class="set-foot">
-          <button id="settings-back">Назад</button>
-          <button id="settings-reset">По умолчанию</button>
-        </div>
-      </div>
-      <div class="hint">Клик — захват мыши. Esc — пауза.</div>
-      <div class="credits">Модель персонажа: «Free Rigged Male Basemesh» by Filip (Sketchfab), CC-BY-4.0</div>
+      <div class="orb minor"><button data-open="moves"><span class="dot"></span><span class="txt"><b>Приёмы</b></span></button></div>
+      <div class="orb minor"><button data-open="settings"><span class="dot"></span><span class="txt"><b>Настройки</b></span></button></div>
+    </nav>
+
+    <!-- Сюжет: главы — на орбите, слева — продолжить и начать заново -->
+    <nav id="story-chapters" class="orbit-nav hidden"></nav>
+    <div id="story-menu" class="corner hidden">
+      <button id="story-continue"><b>Продолжить</b><small id="story-continue-sub"></small></button>
+      <button id="story-new"><b>Новая игра</b></button>
+      <div id="story-confirm" class="hidden">Прогресс сюжета сотрётся. <button id="story-confirm-yes">Начать заново</button> <button id="story-confirm-no">Не надо</button></div>
+      <button id="story-back" class="back">Назад</button>
     </div>
+
+    <!-- Пауза -->
+    <nav id="pause-btns" class="orbit-nav hidden">
+      <div class="orb main"><button id="play-btn"><span class="dot"></span><span class="txt"><b>Продолжить</b></span></button></div>
+      <div class="orb main"><button id="skip-btn"><span class="dot"></span><span class="txt"><b>Сразу к генералу</b></span></button></div>
+      <div class="orb main"><button data-open="moves"><span class="dot"></span><span class="txt"><b>Приёмы</b></span></button></div>
+      <div class="orb main"><button id="settings-btn" data-open="settings"><span class="dot"></span><span class="txt"><b>Настройки</b></span></button></div>
+      <div class="orb main"><button id="menu-btn"><span class="dot"></span><span class="txt"><b>Главное меню</b></span></button></div>
+    </nav>
+    <!-- Облик героя и сложность Вторжения: на паузе -->
+    <div id="wardrobe" class="corner hidden">
+      <div id="pause-diff" class="difficulty hidden"><h3>Сложность</h3><button data-diff="easy">Лёгкая</button><button data-diff="normal">Обычная</button><button data-diff="hard">Тяжёлая</button></div>
+      <h3>Облик <span id="wardrobe-note"></span></h3>
+      <div class="skins">
+        <button data-skin="suit"><i style="background-image: url(assets/ui/skin-suit.jpg)"></i>Костюм</button>
+        <button data-skin="rescue"><i style="background-image: url(assets/ui/skin-rescue.jpg)"></i>Форма спасателя</button>
+        <button data-skin="xarron"><i style="background-image: url(assets/ui/skin-xarron.jpg)"></i>Тёмная форма Ксаррона</button>
+        <button data-skin="bodysuit"><i style="background-image: url(assets/ui/skin-bodysuit.jpg)"></i>Боди Ксаррона</button>
+      </div>
+    </div>
+
+    <!-- Итог битвы -->
+    <div id="battle-end" class="hidden">
+      <div id="end-title"></div>
+      <div id="end-sub"></div>
+      <div class="end-btns"><button id="end-retry" class="plate">Ещё раз</button><button id="end-menu" class="plate dim">Главное меню</button></div>
+    </div>
+
+    <!-- Настройки (src/settings.js): разделы — на орбите слева, справа видна игра -->
+    <div id="settings" class="sheet hidden">
+      <h2>Настройки</h2>
+      <nav class="orbit-nav tabs" data-tabs="settings">
+        <div class="orb"><button data-page="picture"><span class="dot"></span><span class="txt"><b>Картинка</b></span></button></div>
+        <div class="orb"><button data-page="world"><span class="dot"></span><span class="txt"><b>Мир</b></span></button></div>
+        <div class="orb"><button data-page="sound"><span class="dot"></span><span class="txt"><b>Звук</b></span></button></div>
+        <div class="orb"><button data-page="control"><span class="dot"></span><span class="txt"><b>Управление</b></span></button></div>
+      </nav>
+      <div class="pages">
+        <section data-page="picture">
+          <div class="set-row"><span class="lab">Графика</span><div class="choice" data-set="gfx"><button data-v="new">Новая</button><button data-v="old">Прежняя</button></div></div>
+          <p class="note" id="settings-gfx-note"></p>
+          <div class="set-row"><span class="lab">Качество</span><div class="choice" data-set="quality"><button data-v="0">Высокое</button><button data-v="1">Среднее</button><button data-v="2">Низкое</button></div></div>
+          <div class="set-row"><span class="lab">Счётчик FPS</span><div class="choice" data-set="counters"><button data-v="0">Убрать</button><button data-v="1">Показать</button></div></div>
+        </section>
+        <section data-page="world">
+          <div class="set-row"><span class="lab">Время суток</span><div class="choice" data-set="time"><button data-v="УТРО">Утро</button><button data-v="ДЕНЬ">День</button><button data-v="ЗАКАТ">Закат</button><button data-v="ТРОПИКИ">Тропики</button><button data-v="СУМЕРКИ">Сумерки</button><button data-v="НОЧЬ">Ночь</button></div></div>
+          <div class="set-row"><span class="lab">Погода</span><div class="choice" data-set="weather"><button data-v="0">Ясно</button><button data-v="1">Облачно</button><button data-v="2">Дождь</button><button data-v="3">Гроза</button></div></div>
+          <div class="set-row acts"><button id="act-reset" class="plate">Починить город</button><button id="act-photo" class="plate">Фоторежим</button></div>
+          <p class="note" id="settings-world-note"></p>
+        </section>
+        <section data-page="sound">
+          <div class="set-row"><label for="set-volume">Общая громкость</label><div class="range"><input type="range" id="set-volume" min="0" max="100" step="5" /><span id="set-volume-out"></span></div></div>
+          <div class="set-row"><label for="set-music">Музыка и радио</label><div class="range"><input type="range" id="set-music" min="0" max="100" step="5" /><span id="set-music-out"></span></div></div>
+          <div class="set-row"><span class="lab">Радио</span><div class="choice" data-set="radio"><button data-v="-1">Выключено</button><button data-v="0">Город FM</button><button data-v="1">Волна 88</button><button data-v="2">Тишина</button></div></div>
+          <p class="note">Ловит в Симуляторе и в Сюжете после главы 2. У Ксаррона — «Голос Тарвэна».</p>
+          <div class="set-row"><span class="lab">Музыка боя</span><div class="choice" data-set="battle"><button data-v="own">Свой трек</button><button data-v="theme">Тема боя</button><button data-v="off">Без музыки</button></div></div>
+          <p class="note">Свой трек — из папки music, играет во Вторжении. У Гронна вместо него тема боя.</p>
+          <div class="set-row"><span class="lab">Музыка сюжета</span><div class="choice" data-set="story"><button data-v="1">Включена</button><button data-v="0">Выключена</button></div></div>
+        </section>
+        <section data-page="control">
+          <div class="set-row"><label for="set-mouse">Скорость мыши</label><div class="range"><input type="range" id="set-mouse" min="25" max="250" step="5" /><span id="set-mouse-out"></span></div></div>
+          <div class="set-row"><span class="lab">Вид</span><div class="choice" data-set="view"><button data-v="0">Из-за спины</button><button data-v="1">Из глаз</button></div></div>
+          <div class="set-row"><span class="lab">Чем управлять</span><div class="choice" data-set="control"><button data-v="0">Мышь и клавиши</button><button data-v="1">Жесты с камеры</button></div></div>
+          <p class="note">Жесты: нос — поворот, левая рука — полёт, кулак — ускорение, пальцы правой — во сколько раз.</p>
+        </section>
+      </div>
+      <div class="set-foot"><button id="settings-back" class="plate">Назад</button><button id="settings-reset" class="plate dim">По умолчанию</button></div>
+    </div>
+
+    <!-- Приёмы: список по режимам из src/moves.js -->
+    <div id="moves" class="sheet wide hidden">
+      <h2>Приёмы</h2>
+      <nav class="orbit-nav tabs" data-tabs="moves"></nav>
+      <div class="pages"></div>
+      <div class="set-foot"><button id="moves-back" class="plate">Назад</button></div>
+    </div>
+
+    <div class="credits">version 4 · Esc — пауза<br />Модель персонажа: «Free Rigged Male Basemesh» by Filip (Sketchfab), CC-BY-4.0</div>
   </div>
 
   <script type="module" src="src/main.js"></script>

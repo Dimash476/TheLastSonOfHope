@@ -1,11 +1,19 @@
 import * as THREE from 'three';
-import { MACH, PLAYER } from './config.js';
+import { PLAYER } from './config.js';
 import { ALL_BODIES, REGION } from './world/bodies.js';
 import { BLACK_HOLE, WHITE_HOLE } from './world/blackhole.js';
 import { XARRON_GATE, EARTH_GATE } from './world/portal.js';
 import { GAL_MARKS } from './world/galaxy.js';
 
 const _p = new THREE.Vector3(), _up = new THREE.Vector3();
+// Скорость словами экрана: км/ч до 1000 м/с, дальше км/с, миллионы и миллиарды км/с; тысячи — через тонкий пробел
+const group = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, '\u2009');
+const short = (x) => (x < 9.95 ? x.toFixed(1).replace('.', ',') : group(Math.round(x)));
+const fmtSpeed = (v) => {
+  if (v < 1000) { const k = v * 3.6; return [group(k < 1000 ? Math.round(k) : Math.round(k / 10) * 10), 'км/ч']; }
+  if (v < 1e9) return [short(v / 1e3), 'км/с'];
+  return v < 1e12 ? [short(v / 1e9), 'млн км/с'] : [short(v / 1e12), 'млрд км/с'];
+};
 const fmtKm = (m) => {
   const km = m / 1000;
   if (km >= 1e9) return `${(km / 1e9).toFixed(km < 1e10 ? 1 : 0).replace('.', ',')} млрд км`;
@@ -17,10 +25,10 @@ export class HUD {
   constructor() {
     const $ = (id) => document.getElementById(id);
     this.el = {
-      hud: $('hud'), speed: $('speed-value'), speedUnit: $('speed-unit'), mach: $('mach'), alt: $('alt-value'),
-      destroyed: $('destroyed-value'), fps: $('fps-value'), help: $('help'), toast: $('toast'),
+      hud: $('hud'), heroUI: $('hero-ui'), speed: $('speed'), speedNum: $('speed-value'), speedUnit: $('speed-unit'), fps: $('fps-value'), toast: $('toast'),
       chargeWrap: $('charge-wrap'), chargeFill: $('charge-fill'), interact: $('interact'),
     };
+    this.speedT = 0; this.still = 9;
     this.fpsAcc = 0; this.fpsFrames = 0;
     this.toastTimer = 0;
     // Метки Луны и планет в космосе: название и расстояние до поверхности
@@ -33,7 +41,7 @@ export class HUD {
     });
   }
 
-  // Метки ставим над диском тела; рядом с телом (его имя уже в HUD) и позади камеры — прячем
+  // Метки ставим над диском тела; рядом с телом и позади камеры — прячем
   markers(camera, player, show) {
     show = show && camera.position.y > 25000;
     camera.updateMatrixWorld();
@@ -62,7 +70,7 @@ export class HUD {
     }
   }
 
-  // До 1000 м/с спидометр показывает, сколько герой на самом деле пролетел за настоящее время, а не скорость в расчёте:
+  // До 1000 м/с на экране — сколько герой на самом деле пролетел за настоящее время, а не скорость в расчёте:
   // при низком FPS шаг обрезан до 0,05 с и герой летит медленнее, а у земли или стены скорость в цифрах есть, а движения нет.
   // Выше — по расчёту: там плавающее начало и «беговая дорожка» межгалактики, а перелёт глазом не измерить
   // Смещение делится на длину того же кадра (frameDt из main.js), а не на часы, замеренные в другой миг: иначе цифры дрожат
@@ -83,11 +91,6 @@ export class HUD {
   }
 
   show(v) { this.el.hud.classList.toggle('hidden', !v); }
-  toggleHelp() {
-    // В бою подсказка по умолчанию скрыта (#hud.fight): там H её показывает
-    if (this.el.hud.classList.contains('fight')) this.el.help.classList.toggle('shown');
-    else this.el.help.classList.toggle('hidden');
-  }
 
   toast(text, t = 1.6) {
     this.el.toast.textContent = text;
@@ -95,32 +98,22 @@ export class HUD {
     this.toastTimer = t;
   }
 
-  update(dt, player, city) {
-    const speed = this.trueSpeed(player, dt);
-    // Скорость в км/ч; от 1000 м/с — в км/с
-    if (speed < 1000) {
-      this.el.speed.textContent = Math.round(speed * 3.6);
-      this.el.speedUnit.textContent = 'км/ч';
-    } else if (speed < 1e9) {
-      this.el.speed.textContent = (speed / 1000).toFixed(speed < 10000 ? 2 : 1).replace('.', ',');
-      this.el.speedUnit.textContent = 'км/с';
-    } else {
-      // Галактические скорости: миллионы и миллиарды км/с
-      const big = speed >= 1e12;
-      this.el.speed.textContent = (speed / (big ? 1e12 : 1e9)).toFixed(2).replace('.', ',');
-      this.el.speedUnit.textContent = big ? 'млрд км/с' : 'млн км/с';
-    }
-    const m = speed / MACH;
-    this.el.mach.textContent = `MACH ${m.toFixed(2)}`;
-    this.el.mach.classList.toggle('supersonic', m >= 1);
-    // У Луны и планет — высота над их поверхностью; в системе Ксаррона Земли нет — до ближайшего тела
+  // Просто число: меняется 12 раз в секунду, чтобы цифры читались, а не мелькали; герой встал — скорость уходит с экрана
+  speed(dt, v) {
+    this.still = v < 1 ? this.still + dt : 0;
+    this.el.speed.classList.toggle('off', this.still > 1);
+    if ((this.speedT -= dt) > 0) return;
+    this.speedT = 1 / 12;
+    const [n, u] = fmtSpeed(v);
+    if (n !== this.speedN) { this.el.speedNum.textContent = n; this.speedN = n; }
+    if (u !== this.speedU) { this.el.speedUnit.textContent = u; this.speedU = u; }
+  }
+
+  update(dt, player) {
+    this.speed(dt, this.trueSpeed(player, dt));
+    // Прицел-звезда — в бою и когда есть чем целиться; в свободном полёте центр кадра чистый
+    this.el.hud.classList.toggle('aim', !this.el.heroUI.classList.contains('hidden') || player.charge > 0 || player.lasering || player.breathing || !!player.held);
     const nb = player.nearBody;
-    const alt = nb || REGION !== 'sol' ? Math.max(0, player.bodyAlt) : player.pos.y;
-    // В межгалактике высоты нет — где герой: в какой галактике или между ними
-    const altTxt = REGION === 'deep' ? player.world.galaxy.whereName()
-      : (alt >= 1000 ? `${(alt / 1000).toFixed(alt >= 100000 ? 0 : 1)} км` : `${Math.round(alt)} м`) + (nb ? ` · ${nb.name}` : '');
-    if (altTxt !== this.lastAlt) { this.el.alt.textContent = altTxt; this.lastAlt = altTxt; }
-    this.el.destroyed.textContent = city.destroyed;
 
     // Подсказка: можно погладить собаку или кошку
     const pet = player.petting || player.petTarget;
@@ -132,12 +125,12 @@ export class HUD {
       : player.world.planetMap.active ? (player.bodyAlt > 200 ? `выше ${Math.ceil(player.world.planetMap.exitAlt / 1000)} км — выход в космос` : '')
       : nb && player.belowCap ? 'сверху — посадка на шар, сбоку — перенос на карту планеты' : '';
     const txt = player.petting ? '♥' : [petTxt, act, land].filter(Boolean).join(' &nbsp;·&nbsp; ');
-    if (txt !== this.lastInteract) { this.el.interact.innerHTML = txt; this.lastInteract = txt; }
+    if (txt && txt !== this.lastInteract) { this.el.interact.innerHTML = txt; this.lastInteract = txt; }   // пустую не пишем: гаснет вместе с текстом
     this.el.interact.classList.toggle('show', !!txt);
 
     const c = player.charge / PLAYER.heavyMaxCharge;
     this.el.chargeWrap.classList.toggle('active', c > 0);
-    this.el.chargeFill.style.width = `${Math.round(c * 100)}%`;
+    this.el.chargeFill.style.strokeDasharray = `${Math.round(c * 100)} 100`;
 
     this.fpsAcc += dt; this.fpsFrames++;
     if (this.fpsAcc > 0.5) {

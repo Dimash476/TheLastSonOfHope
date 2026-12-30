@@ -54,6 +54,7 @@ import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
 import { XarronLife } from './xarron/index.js';
 import { Radio } from './radio.js';
+import { Menu } from './menu.js';
 import { Settings } from './settings.js';
 import { Scenes } from './world/scenes.js';
 import { Campaign } from './story/campaign.js';
@@ -385,7 +386,7 @@ const galaxy = world.galaxy = new Galaxy(renderer, space.scene, world);
 // Столица Ксаррона Тарвэн — на карте его поверхности: город, жители, персонажи и разговоры
 const xarron = world.xarron = new XarronLife(scene, world, { player, camRig, wormhole });
 planetMap.decor.xarron = xarron;
-// Радио на I: станции и новости о делах героя (только в Симуляторе)
+// Радио: станции и новости о делах героя (только в Симуляторе)
 world.hud = hud;
 const radio = world.radio = new Radio(audio, world);
 world.news = (kind, d) => radio.event(kind, d);
@@ -393,10 +394,10 @@ world.news = (kind, d) => radio.event(kind, d);
 const scenes = world.scenes = new Scenes(scene, world);
 // Режим «Сюжет»: главы, сцены, музыка (src/story)
 const campaign = new Campaign(scene, world, { player, camRig, camera, hud, env, bokeh, renderer, composer });
-// Жизнь города «как в ГТА» (сцены на улицах, радио на I): в Симуляторе и в свободном времени Сюжета после главы 2
+// Жизнь города «как в ГТА» (сцены на улицах, радио): в Симуляторе и в свободном времени Сюжета после главы 2
 const townLife = () => mode === 'sim' || (mode === 'story' && campaign.free && campaign.save.done.includes(2));
 
-// Новая графика Симулятора (L — сравнить с прежней): облака, рассеяние, материалы, отражения, горы после эрозии
+// Новая графика (в настройках можно сравнить с прежней): облака, рассеяние, материалы, отражения, горы после эрозии
 // Тема боя сама подключается к audio.muffle. Чтобы её слушался ползунок «Музыка», подставляем ей канал музыки
 invasion.theme.audio = new Proxy(audio, { get: (a, k) => (k === 'muffle' ? a.musicOut : a[k]) });
 const gfx = world.gfx = new SimGraphics({ renderer, scene, camera, composer, bloom, mainPass, impactPass, env, city, props, traffic, player, trees, nature, dust, sparks, terrainFX, effects });
@@ -414,16 +415,10 @@ function foesNow() {
   return _foes;
 }
 
-city.onDestroyed = () => {
-  // Пока десант громит город во Вторжении, счётчика нет: это фильм
-  // С Гронном счётчика тоже нет: это поединок, а не счёт
-  if (city.destroyed % 25 === 0 && !(mode === 'invasion' && invasion.raid.busy) && mode !== 'gronn') hud.toast(`${city.destroyed} ЗДАНИЙ`);
-};
-
 // ---------------------------------------------------------------- ввод и пауза
 const input = createInputState();
 const kbm = new KeyboardMouseSource(renderer.domElement, input);
-// Управление с камеры: Ctrl запускает GameTracking/Moves.py (через server.py), повторный Ctrl — останавливает
+// Управление с камеры (в настройках): включить — запускает GameTracking/Moves.py через server.py, выключить — останавливает
 const hands = new HandSource(input);
 const ctrlBadge = document.getElementById('ctrl-badge');
 let ctrlText = '';
@@ -469,23 +464,27 @@ for (const b of document.querySelectorAll('[data-diff]')) {
 }
 // Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
+let photoNext = false;      // «Фоторежим» в настройках: включится, как только игра снова пойдёт
 let mode = null;            // 'sim' | 'boss' | 'invasion' | 'gronn' | 'story'
-// Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы, settings — настройки
+// Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы, settings — настройки, moves — приёмы
+const menu = new Menu();
+const MODE_NAMES = { sim: 'Симулятор', boss: 'Битва', invasion: 'Вторжение', gronn: 'Гронн', story: 'Сюжет' };
 const showMenu = (which) => {
-  $('modes').classList.toggle('hidden', which !== 'main');
-  $('story-menu').classList.toggle('hidden', which !== 'story');
-  $('pause-btns').classList.toggle('hidden', which !== 'pause');
-  $('wardrobe').classList.toggle('hidden', which !== 'pause');
-  if (which === 'pause') fillWardrobe();
-  $('pause-diff').classList.toggle('hidden', which !== 'pause' || mode !== 'invasion');
-  fillDiff();
-  $('battle-end').classList.toggle('hidden', which !== 'end');
-  $('settings').classList.toggle('hidden', which !== 'settings');
-  overlay.classList.toggle('in-settings', which === 'settings');
-  if (which === 'settings') settings.fill();
-  $('story-confirm').classList.add('hidden');
+  photoNext = false;
+  if (which === 'pause') {
+    fillWardrobe();
+    $('pause-mode').textContent = MODE_NAMES[mode];
+    $('pause-diff').classList.toggle('hidden', mode !== 'invasion');
+    $('skip-btn').parentElement.classList.toggle('hidden', !canSkip());
+  }
   if (which === 'story') fillStoryMenu();
+  fillDiff();
+  $('story-confirm').classList.add('hidden');
+  menu.show(which, mode);
+  if (which === 'settings') settings.fill();
 };
+// Перемотка Вторжения: с паузы — сразу бой с генералом, пока он ещё не начался
+const canSkip = () => mode === 'invasion' && !invasion.ended && !!invasion.pool && !!invasion.xarg?.alive && invasion.stage !== 'duel' && invasion.stage !== 'badend' && !invasion.finale.on;
 showMenu('main');
 // Облик героя (костюм, форма спасателя, тёмная форма Ксаррона) — на паузе, во всех режимах; помнится в браузере.
 // Пока идёт глава сюжета, облик держит она (у сцены свой костюм), выбранный наденется после главы
@@ -494,10 +493,10 @@ try { const s = localStorage.getItem(SKIN_KEY); if (SKINS[s]) player.wardrobe = 
 player.setSkin(player.wardrobe);
 const skinHeld = () => mode === 'story' && !!campaign.chapter?.run && !campaign.free;
 function fillWardrobe() {
-  for (const b of $('wardrobe').querySelectorAll('button')) b.classList.toggle('on', b.dataset.skin === player.wardrobe);
-  $('wardrobe-note').textContent = skinHeld() && player.model.skin !== player.wardrobe ? 'Наденется после главы' : '';
+  for (const b of $('wardrobe').querySelectorAll('[data-skin]')) b.classList.toggle('on', b.dataset.skin === player.wardrobe);
+  $('wardrobe-note').textContent = skinHeld() && player.model.skin !== player.wardrobe ? '— наденется после главы' : '';
 }
-for (const b of $('wardrobe').querySelectorAll('button')) {
+for (const b of $('wardrobe').querySelectorAll('[data-skin]')) {
   b.addEventListener('click', () => {
     player.wardrobe = b.dataset.skin;
     try { localStorage.setItem(SKIN_KEY, player.wardrobe); } catch { /* только на эту игру */ }
@@ -526,6 +525,16 @@ function enterMode(m, storyAt = {}) {
   // С Гронном, как в Битве, — одна Солнечная система: чёрной дыры до Вторжения нет
   setCosmos(m !== 'boss' && m !== 'gronn');
   kbm.spinF = m === 'invasion' || m === 'gronn';
+  battleMusic(settings.v.battle);
+}
+// Музыка боя (настройки). Свой трек из music/ — только во Вторжении, с Гронном вместо него его тема
+function battleMusic(kind) {
+  const T = invasion.active ? invasion.theme : gronn.active ? gronn.theme : null;
+  const theme = kind === 'theme' || (gronn.active && kind === 'own');
+  if (T) T.muted = !theme;
+  audio.musicOn = kind === 'own';
+  audio.holdMusic(theme || kind === 'off');
+  T?.applyVolume();
 }
 // Чёрная дыра, галактики, система Ксаррона, W + Shift + R и Tab — во Вторжении и в Симуляторе; в Битве — одна Солнечная система.
 // В Симуляторе дыра ведёт к Ксаррону, только когда герой сам туда долетел (wormhole.flown), до того — выбрасывает над Землёй
@@ -584,16 +593,17 @@ function fillStoryMenu() {
   $('story-continue-sub').textContent = save ? (campaign.finished ? 'сюжет пройден' : `${CHAPTERS[at].act} · ${CHAPTERS[at].title}`) : 'сохранения нет';
   const list = $('story-chapters');
   list.textContent = '';
+  let act = '';
   for (const c of CHAPTERS) {
+    // Подпись акта — перед его первой главой
+    if (c.act !== act && c.act.startsWith('АКТ')) list.insertAdjacentHTML('beforeend', `<div class="orb act"><span class="txt">${c.act}</span></div>`);
+    act = c.act;
     const open = c.n === 0 || (!!save && (save.done.includes(c.n) || c.n === at));
-    const b = document.createElement('button');
-    b.className = 'story-ch' + (save && c.n === at && !campaign.finished ? ' now' : '') + (c.run ? '' : ' wip');
-    b.disabled = !open;
-    b.innerHTML = '<div class="n"></div><div class="t"></div>';
-    b.querySelector('.n').textContent = c.n === 0 ? 'ПРОЛОГ' : c.n === CHAPTERS.length - 1 ? 'ЭПИЛОГ' : 'ГЛАВА ' + c.n;
-    b.querySelector('.t').textContent = c.title;
-    if (open) b.addEventListener('click', () => startMode('story', { n: c.n }));
-    list.appendChild(b);
+    const num = c.n === 0 ? 'Пролог' : c.n === CHAPTERS.length - 1 ? 'Эпилог' : 'Глава ' + c.n;
+    list.insertAdjacentHTML('beforeend', `<div class="orb"><button${open ? '' : ' disabled'}><span class="dot"></span><span class="txt"><small>${num}</small><b>${c.title}</b>${c.run ? '' : '<i>в работе</i>'}</span></button></div>`);
+    const orb = list.lastElementChild;
+    if (c.n === (campaign.finished ? 0 : at)) orb.classList.add('on');
+    if (open) orb.firstElementChild.addEventListener('click', () => startMode('story', { n: c.n }));
   }
 }
 $('story-continue').addEventListener('click', () => startMode('story', {}));
@@ -604,11 +614,17 @@ $('story-new').addEventListener('click', () => {
 $('story-confirm-yes').addEventListener('click', () => startMode('story', { fresh: true }));
 $('story-confirm-no').addEventListener('click', () => $('story-confirm').classList.add('hidden'));
 $('story-back').addEventListener('click', () => showMenu('main'));
-// Настройки: из главного меню и с паузы, «Назад» и Esc — туда, откуда пришли
-let settingsFrom = 'main';
-for (const b of document.querySelectorAll('[data-open-settings]')) b.addEventListener('click', () => { settingsFrom = b.dataset.openSettings; showMenu('settings'); });
-$('settings-back').addEventListener('click', () => showMenu(settingsFrom));
-window.addEventListener('keydown', (e) => { if (e.code === 'Escape' && settings.open) showMenu(settingsFrom); });
+// Настройки и приёмы: из главного меню и с паузы, «Назад» и Esc — туда, откуда пришли
+let openedFrom = 'main';
+for (const b of document.querySelectorAll('[data-open]')) b.addEventListener('click', () => { openedFrom = menu.which; showMenu(b.dataset.open); });
+const goBack = () => showMenu(menu.which === 'story' ? 'main' : openedFrom);
+$('settings-back').addEventListener('click', goBack);
+$('moves-back').addEventListener('click', goBack);
+window.addEventListener('keydown', (e) => { if (e.code === 'Escape' && paused && ['settings', 'moves', 'story'].includes(menu.which)) goBack(); });
+// Мир в настройках: починить город (издалека — заодно вернуться на Землю) и фоторежим — сразу обратно в игру
+$('act-reset').addEventListener('click', () => { resetWorld(); startPlaying(); });
+$('act-photo').addEventListener('click', () => { photoNext = true; startPlaying(); });
+$('skip-btn').addEventListener('click', () => { invasion.skipToDuel(); startPlaying(); });
 playBtn.addEventListener('click', startPlaying);
 $('end-retry').addEventListener('click', () => startMode(mode));
 $('end-menu').addEventListener('click', () => { enterMode('sim'); mode = null; showMenu('main'); });
@@ -640,8 +656,7 @@ $('menu-btn').addEventListener('click', () => {
   // Из сюжета в меню: глава останавливается, прогресс уже сохранён
   if (mode === 'story') { enterMode('sim'); mode = null; }
   showMenu('main');
-  // В меню — без фоторежима и замедления
-  if (photo.on) setPhoto(false);
+  // В меню — без замедления
   if (slow.on) { slow.on = false; audio.setMuffle?.(0); slowBadge.classList.remove('show'); }
 });
 const modeEnded = () => (mode === 'invasion' ? invasion.ended : mode === 'gronn' ? gronn.ended : battle.ended);
@@ -649,8 +664,10 @@ renderer.domElement.addEventListener('click', () => { if (paused && mode && !mod
 document.addEventListener('pointerlockchange', () => {
   paused = !kbm.locked;
   overlay.classList.toggle('hidden', !paused);
-  hud.show(!paused && !photo.on);
-  // На паузе — «Продолжить» и «Главное меню»
+  hud.show(!paused);
+  // Фоторежим — из настроек, Esc из него — снова на паузу
+  if (photo.on || photoNext) setPhoto(!paused);
+  photoNext = false;
   if (paused && mode) showMenu(modeEnded() ? 'end' : 'pause');
 });
 
@@ -754,11 +771,11 @@ function updateAdaptiveQuality(dt) {
 window.addEventListener('resize', () => applyScale());
 applyScale();
 
-// Качество графики (G): для слабых видеокарт
+// Качество графики: для слабых видеокарт
 const QUALITY = [
-  { name: 'КАЧЕСТВО: ВЫСОКОЕ', pr: 1.25, shadows: true, shadowMap: 2048, bloom: true, msaa: 4 },
-  { name: 'КАЧЕСТВО: СРЕДНЕЕ', pr: 1.0, shadows: true, shadowMap: 1024, bloom: true, msaa: 2 },
-  { name: 'КАЧЕСТВО: НИЗКОЕ', pr: 0.75, shadows: false, shadowMap: 512, bloom: false, msaa: 0 },
+  { pr: 1.25, shadows: true, shadowMap: 2048, bloom: true, msaa: 4 },
+  { pr: 1.0, shadows: true, shadowMap: 1024, bloom: true, msaa: 2 },
+  { pr: 0.75, shadows: false, shadowMap: 512, bloom: false, msaa: 0 },
 ];
 function applyQuality(i) {
   const q = QUALITY[i];
@@ -779,7 +796,6 @@ function applyQuality(i) {
   space.setQuality(i);
   galaxy.setQuality(i);
   gfx.setQuality(i);
-  return q.name;
 }
 // Встроенная графика (Intel и т.п.) — среднее качество, пока игрок не выбрал своё
 let autoQuality = 0;
@@ -789,8 +805,12 @@ let autoQuality = 0;
   const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
   if (/Intel|UHD|Iris|Mali|Adreno|SwiftShader/i.test(gpu)) autoQuality = 1;
 }
-const settings = new Settings({ audio, camRig, gfx, autoQuality, onQuality: applyQuality });
-// ---------------------------------------------------------------- фоторежим (P)
+const settings = new Settings({
+  audio, camRig, gfx, env, radio, autoQuality, onQuality: applyQuality, onBattleMusic: battleMusic, onStoryMusic: (on) => { if (campaign.score.muted === on) campaign.score.setMuted(!on); },
+  hands: { get on() { return hands.enabled; }, set: setControl },
+  can: () => ({ reset: (mode === 'sim' || mode === 'story') && campaign.resetOK, photo: !!mode }),
+});
+// ---------------------------------------------------------------- фоторежим (из настроек)
 // Мир замирает, камера свободно облетает героя, фильтры, снимок сохраняется в PNG
 const FILTERS = ['Без фильтра', 'Кино', 'Нуар', 'Тёплый закат', 'Винтаж', 'Холод'];
 const photo = { on: false, yaw: 0, pitch: 0.15, dist: 5, lift: 0, filter: 0, letter: false };
@@ -858,29 +878,19 @@ renderer.domElement.addEventListener('wheel', (e) => {
 const slow = { on: false, k: 1 };
 const slowBadge = document.getElementById('slowmo-badge');
 
+// Фоторежим: фильтры, рамка, снимок
 window.addEventListener('keydown', (e) => {
-  if (photo.on && !paused) {
-    const n = e.code.startsWith('Digit') ? Number(e.code.slice(5)) : 0;
-    if (n >= 1 && n <= FILTERS.length) { photo.filter = n - 1; grade.uniforms.uFilter.value = photo.filter; photoFilterEl.textContent = FILTERS[photo.filter]; }
-    if (e.code === 'KeyL') { photo.letter = !photo.letter; grade.uniforms.uLetter.value = photo.letter ? 1 : 0; }
-    if (e.code === 'Enter') savePhoto();
-    if (e.code === 'KeyH') photoUI.classList.toggle('min');
-    return;
-  }
-  // Своей фоновой музыки у игры нет: N — только тема боя во Вторжении
-  if (e.code === 'KeyN' && !paused && invasion.active) hud.toast(invasion.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
-  if (e.code === 'KeyN' && !paused && gronn.active) hud.toast(gronn.theme.toggle() ? 'ТЕМА БОЯ: ВКЛ' : 'ТЕМА БОЯ: ВЫКЛ');
-  if (e.code === 'KeyN' && !paused && mode === 'story') hud.toast(campaign.score.toggle() ? 'МУЗЫКА СЮЖЕТА: ВКЛ' : 'МУЗЫКА СЮЖЕТА: ВЫКЛ');
-  if (e.code === 'KeyI' && !paused && townLife()) hud.toast(radio.cycle());
-  // Перемотка Вторжения для проверки комбо: сразу бой с генералом
-  if (e.code === 'KeyL' && !paused && invasion.active && invasion.skipToDuel()) hud.toast('ПЕРЕМОТКА: БОЙ С ГЕНЕРАЛОМ');
-  // Новая графика — включить или выключить, сравнить «до» и «после» (во Вторжении L занята перемоткой, там — в настройках)
-  if (e.code === 'KeyL' && !paused && mode !== 'invasion') hud.toast(gfx.toggle());
-  if (e.code === 'KeyG' && !paused) { settings.set('quality', (settings.quality + 1) % QUALITY.length); hud.toast(QUALITY[settings.quality].name); }
+  if (!photo.on || paused) return;
+  const n = e.code.startsWith('Digit') ? Number(e.code.slice(5)) : 0;
+  if (n >= 1 && n <= FILTERS.length) { photo.filter = n - 1; grade.uniforms.uFilter.value = photo.filter; photoFilterEl.textContent = FILTERS[photo.filter]; }
+  if (e.code === 'KeyL') { photo.letter = !photo.letter; grade.uniforms.uLetter.value = photo.letter ? 1 : 0; }
+  if (e.code === 'Enter') savePhoto();
+  if (e.code === 'KeyH') photoUI.classList.toggle('min');
+  if (e.code === 'KeyP') setPhoto(false);
 });
 
 function resetWorld(quiet = false) {
-  // K издалека (космос, Ксаррон, межгалактика) — заодно возврат на Землю
+  // Издалека (космос, Ксаррон, межгалактика) — заодно возврат на Землю
   const away = regionAt(player.pos) !== 'sol' || player.pos.y > SPACE.atmosphere || planetMap.active;
   city.reset();
   debris.clear();
@@ -925,7 +935,7 @@ let hitstop = 0;
 function frame() {
   requestAnimationFrame(frame);
   const dt = clock.getDelta();
-  hud.frameDt = dt;   // настоящая длина кадра: спидометр сравнивает с ней, сколько герой пролетел за обрезанный шаг
+  hud.frameDt = dt;   // настоящая длина кадра: скорость на экране сравнивает с ней, сколько герой пролетел за обрезанный шаг
   step(Math.min(dt, 0.05), !paused);
   shadowTick();
   gpuBegin();
@@ -940,15 +950,12 @@ function step(dt, active) {
   if (!(dt > 1e-5)) return;
   // В какой системе герой: наша или Ксаррона (физика, свет и космос берут тела оттуда)
   setRegion(regionAt(player.pos));
-  if (active && input.photo) setPhoto(!photo.on);
   if (active && photo.on) {
     // Фоторежим: мир стоит, крутится только камера
     kbm.update();
-    if (input.toggleHelp) hud.toggleHelp();
     updatePhotoCamera(dt);
   } else if (active) {
     kbm.update();
-    if (input.toggleControl) setControl(!hands.enabled);
     hands.update(dt, player, camRig.sensitivity);
     updateCtrlBadge();
     if (input.slowmo) {
@@ -956,16 +963,6 @@ function step(dt, active) {
       audio.setMuffle?.(slow.on ? 1 : 0);
       slowBadge.classList.toggle('show', slow.on);
     }
-    if (input.reset && mode !== 'boss' && mode !== 'invasion' && mode !== 'gronn' && campaign.resetOK) resetWorld();
-    if (input.toggleHelp) hud.toggleHelp();
-    if (input.toggleView) {
-      camRig.first = !camRig.first;
-      hud.toast(camRig.first ? 'Вид от первого лица' : 'Вид от третьего лица');
-    }
-    if (input.cycleTime && env.cycleTime) hud.toast(env.cycleTime());
-    if (input.cycleWeather && env.cycleWeather) hud.toast(env.cycleWeather());
-    // M — свой трек во Вторжении; вне его трек боя не играет, а своей музыки у игры нет
-    if (input.nextTrack && invasion.active) hud.toast(invasion.theme.next(), 2.6);
 
     // Хит-стоп: на долю секунды замедляем время при сильном ударе
     if (player.hitstop > 0) { hitstop = Math.max(hitstop, player.hitstop); player.hitstop = 0; }
@@ -1020,7 +1017,7 @@ function step(dt, active) {
     sparks.update(gdt);
     effects.update(gdt, player, heavyFight() ? dt : gdt);
     air.update(gdt, player, camera.position, env.night, env.W.rain);
-    hud.update(dt, player, city);
+    hud.update(dt, player);
   }
 
   if (!photo.on) camRig.update(dt, input, player, city, effects.shakeOffset);
@@ -1091,7 +1088,7 @@ function step(dt, active) {
   impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6);
   camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (heavyFight()?.fx.zoom ?? 0);
   gfx.update(dt, { paused, photo: photo.on, planet: planetMap.active, region: regionAt(player.pos), stage: !!campaign.stageScene,
-    userWeather: input.cycleWeather, film: mode === 'story' && !campaign.free, smog: heavyFight()?.fx.smog || 0, foes: foesNow() });
+    film: mode === 'story' && !campaign.free, smog: heavyFight()?.fx.smog || 0, foes: foesNow() });
   updateCinematic({ env, camera, godRays, grade, dt, quality: settings.quality });
   // Гронн стоит против низкого солнца: лучи не должны съедать лица
   if (gronn.active) godRays.uniforms.uStrength.value *= gronn.raysK;

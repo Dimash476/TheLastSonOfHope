@@ -29,16 +29,8 @@ export function createInputState() {
     grab: false,     // схватить / бросить (один кадр)
     spin: false,     // F: раскрутить и швырнуть (один кадр)
     dash: false,     // рывок (один кадр)
-    reset: false,    // восстановить город (один кадр)
-    toggleHelp: false,
-    cycleTime: false,
-    cycleWeather: false,
-    nextTrack: false,
     interact: false, // E: действие рядом (мяч собаке, привет людям, помочь подняться)
-    photo: false,    // P: фоторежим
-    toggleView: false, // O: вид от первого / третьего лица
     slowmo: false,   // V: замедление времени
-    toggleControl: false, // Ctrl: управление ПК / камера
   };
 }
 
@@ -52,32 +44,18 @@ export class KeyboardMouseSource {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Tab') e.preventDefault();
       if (e.repeat) return;
-      // Ctrl нажат отдельно (без других клавиш) — переключение ПК / камера.
-      // Отдельно, чтобы случайные сочетания вроде Ctrl+W не путались с переключением
-      this.ctrlSolo = e.code === 'ControlLeft' || e.code === 'ControlRight';
       this.keys.add(e.code);
       if (e.code === 'KeyX') state.slam = true;
-      if (e.code === 'KeyK') state.reset = true;
-      if (e.code === 'KeyH') state.toggleHelp = true;
       // С зажатыми W + Shift клавиша R — межзвёздный разгон, а не захват (во Вторжении R всегда захват)
       if (e.code === 'KeyR' && (this.spinF || !e.shiftKey || !this.keys.has('KeyW'))) state.grab = true;
       if (e.code === 'KeyF' && !e.shiftKey) state.spin = true;
       if (e.code === 'KeyB') state.punch = true;
       if (e.code === 'KeyJ') state.dash = true;
-      if (e.code === 'KeyT') state.cycleTime = true;
-      if (e.code === 'KeyU') state.cycleWeather = true;
-      if (e.code === 'KeyM') state.nextTrack = true;
       // С зажатой W клавиша E — разгон, а не действие рядом
       if (e.code === 'KeyE' && !e.shiftKey && !this.keys.has('KeyW')) state.interact = true;
-      if (e.code === 'KeyP') state.photo = true;
-      if (e.code === 'KeyO') state.toggleView = true;
       if (e.code === 'KeyV') state.slowmo = true;
     });
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-      if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && this.ctrlSolo) state.toggleControl = true;
-      this.ctrlSolo = false;
-    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => { this.keys.clear(); state.lmbHeld = false; });
 
     domElement.addEventListener('mousedown', (e) => {
@@ -289,17 +267,9 @@ export function endFrame(state) {
   state.punch = false;
   state.combo = 0;
   state.slam = false;
-  state.reset = false;
-  state.toggleHelp = false;
   state.grab = false;
   state.spin = false;
   state.dash = false;
-  state.cycleTime = false;
-  state.cycleWeather = false;
-  state.nextTrack = false;
   state.interact = false;
-  state.photo = false;
-  state.toggleView = false;
   state.slowmo = false;
-  state.toggleControl = false;
 }

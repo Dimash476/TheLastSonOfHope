@@ -1,7 +1,7 @@
 import { SPACE } from './config.js';
 import { QUAY_X, cityShape } from './world/layout.js';
 
-// Радио в Симуляторе (клавиша I): три земные станции и «Голос Тарвэна» на Ксарроне.
+// Радио в Симуляторе (станция — в настройках): три земные станции и «Голос Тарвэна» на Ксарроне.
 // Музыка своя, синтезируется по шагам (шестнадцатые) с забеганием вперёд, как музыка игры.
 // Между песнями — выпуски новостей: о том, что сейчас натворил герой, о сценах на улицах,
 // реклама и слухи. Текст — строкой радиоперехвата (#inv-radio), перед выпуском — позывной.
@@ -306,19 +306,18 @@ export class Radio {
     return this.here === 'tarven' ? TARVEN : STATIONS[this.on];
   }
 
-  // I: выключено → станции по кругу → выключено
-  cycle() {
-    this.on = this.on + 1 >= STATIONS.length ? -1 : this.on + 1;
+  // Станция из настроек: номер в STATIONS, −1 — выключено
+  tune(i) {
+    if (i === this.on) return;
+    this.on = i;
     this.a.radioOn = this.on >= 0;
     this.switchT = 0.35;
     this.step = 0;
     if (this.a.ctx && this.built) this.next = this.a.ctx.currentTime + 0.3;
-    if (this.on < 0) { this.hideNews(); return 'РАДИО: ВЫКЛ'; }
+    if (this.on < 0) { this.hideNews(); return; }
     // Позывной станции чуть позже
     this.queue = this.queue.filter((q) => q.kind !== 'ident');
     this.queue.unshift({ kind: 'ident', at: this.t + 2.5, exp: this.t + 30 });
-    const S = this.here === 'tarven' ? TARVEN : STATIONS[this.on];
-    return `РАДИО: ${S.name}${S.freq ? ' ' + S.freq : ''}`;
   }
 
   // ---------------------------------------------------------------- события
@@ -340,7 +339,7 @@ export class Radio {
     if (this.queue.length > 4) this.queue.shift();
     if (this.on < 0 && !this.hinted && !tar) {
       this.hinted = true;
-      this.world.hud?.toast('I — РАДИО: ПРО ТЕБЯ УЖЕ ГОВОРЯТ', 3.2);
+      this.world.hud?.toast('По радио говорят о тебе: настройки, звук', 3.2);
     }
   }
 
@@ -400,11 +399,13 @@ export class Radio {
     if (this.here === 'earth') sig = 1 - Math.min(1, Math.max(0, (player.pos.y - SPACE.atmosphere * 2) / (SPACE.atmosphere * 6)));
     else if (this.here === 'tarven') sig = 1;
     const playing = this.on >= 0 && live;
-    this.badge?.classList.toggle('show', playing);
-    if (playing && this.badge) {
-      const S = this.station();
-      const txt = sig < 0.15 ? `РАДИО · НЕТ СИГНАЛА` : `РАДИО · ${S.name}${S.freq ? ' ' + S.freq : ''}`;
-      if (this.badge.textContent !== txt) this.badge.textContent = txt;
+    // Подпись станции — оповещение: показывается на несколько секунд, когда радио включили, сменили станцию или пропал сигнал
+    if (this.badge) {
+      const S = playing ? this.station() : null;
+      const txt = !playing ? '' : sig < 0.15 ? 'РАДИО · НЕТ СИГНАЛА' : `РАДИО · ${S.name}${S.freq ? ' ' + S.freq : ''}`;
+      if (txt !== this.badgeTxt) { this.badgeTxt = txt; this.badgeT = txt ? 5 : 0; if (txt) this.badge.textContent = txt; }
+      else if (this.badgeT > 0) this.badgeT -= dt;
+      this.badge.classList.toggle('show', this.badgeT > 0);
     }
     if (!a.ctx) return;
     if (!this.built) this.build();

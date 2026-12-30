@@ -15,7 +15,7 @@ import { coastX } from '../world/layout.js';
 // Новая графика: объёмные облака и их тени, рассеяние в воздухе, размытие движения, материалы PBR,
 // отражения на мокром асфальте и воде, комнаты за окнами, дождь и частицы на видеокарте, горы после эрозии.
 // Работает во всех режимах над Землёй; на планетах, в космосе и на площадках сюжета картинка своя.
-// Включается в настройках и клавишей L (во Вторжении L — перемотка).
+// Включается в настройках.
 // Выключено — все шейдеры рисуют ровно то же, что раньше.
 const ss = THREE.MathUtils.smoothstep;
 const KEY = 'tlsoh.gfx';
@@ -23,7 +23,7 @@ const KEY = 'tlsoh.gfx';
 export class SimGraphics {
   constructor(o) {
     Object.assign(this, o);   // renderer, scene, camera, composer, env, city, props, traffic, player, bloom, mainPass, impactPass
-    this.want = true;         // выбор игрока (L), помнится в браузере
+    this.want = true;         // выбор игрока (настройки), помнится в браузере
     try { this.want = localStorage.getItem(KEY) !== '0'; } catch { /* по умолчанию включено */ }
     this.mode = false;        // герой загружен, можно готовить и включать
     this.quality = 0;
@@ -75,16 +75,12 @@ export class SimGraphics {
   // ---------------------------------------------------------------- включение
   setMode(on) { this.mode = on; this.refresh(); }
   setQuality(q) { this.quality = q; this.sky.ru.tDepth.value = null; this.sky.setScale(q ? 0.3 : 0.42); this.sky.setSteps(q ? 32 : 46); this.refresh(); }
-  // Выбор игрока: клавиша L или экран настроек
+  // Выбор игрока на экране настроек
   setWant(on) {
     if (this.want === on) return;
     this.want = on;
     try { localStorage.setItem(KEY, on ? '1' : '0'); } catch { /* только на эту игру */ }
     this.refresh();
-  }
-  toggle() {
-    this.setWant(!this.want);
-    return this.want ? (this.quality >= 2 ? 'НОВАЯ ГРАФИКА: НУЖНО КАЧЕСТВО ВЫШЕ (G)' : 'НОВАЯ ГРАФИКА: ВКЛ') : 'НОВАЯ ГРАФИКА: ВЫКЛ';
   }
   get ready() { return !!(this.sky.ready && this.assets.pbr && this.land.ready); }
   get active() { return this.mode && this.want && this.quality < 2; }
@@ -158,13 +154,13 @@ export class SimGraphics {
 
   // ---------------------------------------------------------------- кадр
   // Вызывается в step после camRig и env: где камера, какая погода, что видно
-  // userWeather — погоду сменил игрок (U): облака плывут к новой плавно; film — сцены и задания глав: кадр ставит режиссёр,
+  // film — сцены и задания глав: кадр ставит режиссёр,
   // размытие там прежнее; smog — дым боя 0..1; foes — противники, чёткие в движении, как герой
-  update(dt, { paused, photo, planet, region, stage, userWeather, film, smog = 0, foes }) {
+  update(dt, { paused, photo, planet, region, stage, film, smog = 0, foes }) {
     this.dt = dt;
     const { env, camera, sky } = this, alt = camera.position.y;
     this.cut = this.cutCheck();
-    if (env.W !== this.wasW) { if (this.wasW && !userWeather) { sky.cut(); this.cut = true; } this.wasW = env.W; }
+    if (env.W !== this.wasW) { if (this.wasW) { sky.cut(); this.cut = true; } this.wasW = env.W; }
     if (this.cut) sky.prev.ok = false;
     sky.foes = foes || [];
     const here = this.active && region === 'sol' && !planet && !stage && alt < SPACE.spaceAlt;
