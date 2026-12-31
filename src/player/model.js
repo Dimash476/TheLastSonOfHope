@@ -1035,6 +1035,12 @@ export class HeroModel {
       // Набор высоты — грудь раскрыта; пике — ноги чуть сгибаются
       const climb = p.climb || 0;
       acc.chest[0] -= Math.max(0, climb) * 0.12 * w;
+      // Ноги отстают от корпуса: в вираже их заносит наружу, на рывке вверх и вниз — вслед (flight.js)
+      if (p.legX || p.legY) {
+        const x = (p.legX || 0) * w, y = (p.legY || 0) * w;
+        acc.hipL[2] += x; acc.hipR[2] += x; acc.spine[2] -= x * 0.35;
+        acc.hipL[0] += y; acc.hipR[0] += y; acc.knL[0] += Math.abs(y) * 0.6; acc.knR[0] += Math.abs(y) * 0.8;
+      }
       acc.knR[0] += Math.max(0, -climb) * 0.15 * w;
       // Ускорение (Shift, W+E/Q/F, рывок, гипер) — обе руки вытянуты вперёд, кулаки рядом
       const bk = Math.max(p.boost || 0, p.hyper || 0) * w;
@@ -1181,7 +1187,7 @@ export class HeroModel {
     this.j.pelvis.position.y = 1.0 + (p.bob || 0) + this.runBob - 0.5 * Math.max(p.land || 0, (p.pet || 0) * 0.85);
     // Слой поз поверх рига (сюжет: рука к груди в «неуюте» космоса, позы сцен)
     this.overlay?.(this.j, dt);
-    if (this.skinned) this.skinned.sync(this);
+    if (this.skinned) { this.skinned.sync(this); if (p.fist > 0.01) this.skinned.curl(p.fist); }
   }
 }
 

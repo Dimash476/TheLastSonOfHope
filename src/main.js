@@ -16,6 +16,7 @@ import { Debris } from './world/debris.js';
 import { Particles } from './fx/particles.js';
 import { Effects } from './fx/effects.js';
 import { Player } from './player/player.js';
+import { FlightFeel } from './player/flight.js';
 import { SKINS } from './player/model.js';
 import { ThirdPersonCamera } from './camera.js';
 import { GameAudio } from './audio.js';
@@ -368,6 +369,8 @@ debris.onImpact = (p, r, f) => world.impact(p, r, f);
 debris.onLand = (p, r, v) => audio.debrisLand(r, v, p);
 const player = new Player(scene, world);
 const camRig = new ThirdPersonCamera(camera);
+// Ощущение полёта: камера, воздух, тело и ветер отвечают на разгон, вираж и близкие стены. Выбор — в настройках, «Полёт»
+const feel = player.feel = camRig.flight = new FlightFeel(scene, world, player, camera, env);
 const battle = new BossBattle(scene, world, player, hud, camera);
 const invasion = new Invasion(scene, world, player, hud, camera, camRig);
 invasion.onWarm = () => renderer.compile(scene, camera);
@@ -395,7 +398,7 @@ const scenes = world.scenes = new Scenes(scene, world);
 // Режим «Сюжет»: главы, сцены, музыка (src/story)
 const campaign = new Campaign(scene, world, { player, camRig, camera, hud, env, bokeh, renderer, composer });
 // Жизнь города «как в ГТА» (сцены на улицах, радио): в Симуляторе и в свободном времени Сюжета после главы 2
-const townLife = () => mode === 'sim' || (mode === 'story' && campaign.free && campaign.save.done.includes(2));
+const townLife = () => simLike() || (mode === 'story' && campaign.free && campaign.save.done.includes(2));
 
 // Новая графика (в настройках можно сравнить с прежней): облака, рассеяние, материалы, отражения, горы после эрозии
 // Тема боя сама подключается к audio.muffle. Чтобы её слушался ползунок «Музыка», подставляем ей канал музыки
@@ -465,10 +468,12 @@ for (const b of document.querySelectorAll('[data-diff]')) {
 // Главное меню: выбор режима. Симулятор, битва с боссом, Вторжение и Сюжет.
 let paused = true;
 let photoNext = false;      // «Фоторежим» в настройках: включится, как только игра снова пойдёт
-let mode = null;            // 'sim' | 'boss' | 'invasion' | 'gronn' | 'story'
+let mode = null;            // 'sim' | 'boss' | 'invasion' | 'gronn' | 'story' | 'debug'
+// «Отладка» — точная копия Симулятора: здесь сперва пробуем новое. Пробу включать по mode === 'debug', общее — по simLike()
+const simLike = () => mode === 'sim' || mode === 'debug';
 // Экран: main — выбор режима, story — меню сюжета, pause — пауза, end — итог битвы, settings — настройки, moves — приёмы
 const menu = new Menu();
-const MODE_NAMES = { sim: 'Симулятор', boss: 'Битва', invasion: 'Вторжение', gronn: 'Гронн', story: 'Сюжет' };
+const MODE_NAMES = { sim: 'Симулятор', debug: 'Отладка', boss: 'Битва', invasion: 'Вторжение', gronn: 'Гронн', story: 'Сюжет' };
 const showMenu = (which) => {
   photoNext = false;
   if (which === 'pause') {
@@ -526,7 +531,10 @@ function enterMode(m, storyAt = {}) {
   setCosmos(m !== 'boss' && m !== 'gronn');
   kbm.spinF = m === 'invasion' || m === 'gronn';
   battleMusic(settings.v.battle);
+  feel.stop();
 }
+// Полёт (настройки): один выбор на все режимы
+function setFlight(kind) { feel.want = kind === 'new'; }
 // Музыка боя (настройки). Свой трек из music/ — только во Вторжении, с Гронном вместо него его тема
 function battleMusic(kind) {
   const T = invasion.active ? invasion.theme : gronn.active ? gronn.theme : null;
@@ -582,6 +590,7 @@ $('mode-sim').addEventListener('click', () => startMode('sim'));
 $('mode-boss').addEventListener('click', () => startMode('boss'));
 $('mode-invasion').addEventListener('click', () => startMode('invasion'));
 $('mode-gronn').addEventListener('click', () => startMode('gronn'));
+$('mode-debug').addEventListener('click', () => startMode('debug'));
 $('mode-story').addEventListener('click', () => showMenu('story'));
 // Меню сюжета: «Продолжить» — с сохранения, «Новая игра» — с пролога (с подтверждением, если есть прогресс),
 // главы — пролог, пройденные и текущая, остальные закрыты
@@ -806,9 +815,9 @@ let autoQuality = 0;
   if (/Intel|UHD|Iris|Mali|Adreno|SwiftShader/i.test(gpu)) autoQuality = 1;
 }
 const settings = new Settings({
-  audio, camRig, gfx, env, radio, autoQuality, onQuality: applyQuality, onBattleMusic: battleMusic, onStoryMusic: (on) => { if (campaign.score.muted === on) campaign.score.setMuted(!on); },
+  audio, camRig, gfx, env, radio, autoQuality, flight: { get now() { return feel.want ? 'new' : 'old'; }, set: setFlight }, onQuality: applyQuality, onBattleMusic: battleMusic, onStoryMusic: (on) => { if (campaign.score.muted === on) campaign.score.setMuted(!on); },
   hands: { get on() { return hands.enabled; }, set: setControl },
-  can: () => ({ reset: (mode === 'sim' || mode === 'story') && campaign.resetOK, photo: !!mode }),
+  can: () => ({ reset: (simLike() || mode === 'story') && campaign.resetOK, photo: !!mode }),
 });
 // ---------------------------------------------------------------- фоторежим (из настроек)
 // Мир замирает, камера свободно облетает героя, фильтры, снимок сохраняется в PNG
@@ -998,7 +1007,7 @@ function step(dt, active) {
     if (mode === 'gronn') gronn.update(gdt, dt, input);
     if (mode === 'story') campaign.update(gdt, dt, input);
     // Астероид — только в Симуляторе и только у Земли
-    asteroid.update({ dt: gdt, player, camera, active: mode === 'sim' && regionAt(player.pos) === 'sol' && !planetMap.active });
+    asteroid.update({ dt: gdt, player, camera, active: simLike() && regionAt(player.pos) === 'sol' && !planetMap.active });
     city.update(gdt);
     debris.update(gdt);
     glass.update(gdt);
@@ -1017,6 +1026,8 @@ function step(dt, active) {
     sparks.update(gdt);
     effects.update(gdt, player, heavyFight() ? dt : gdt);
     air.update(gdt, player, camera.position, env.night, env.W.rain);
+    feel.height = renderer.domElement.height;
+    feel.update(dt, input, camRig.direction, { planet: planetMap.active, region: regionAt(player.pos) });
     hud.update(dt, player);
   }
 
@@ -1085,7 +1096,7 @@ function step(dt, active) {
   impactPass.uniforms.uFrame.value = effects.frame;
   impactPass.uniforms.uCharge.value = effects.chargeK;
   impactPass.uniforms.uSlow.value = heavyFight()?.fx.slowK ?? 0;
-  impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6);
+  impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6) * (feel.live ? feel.rush : 1);
   camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (heavyFight()?.fx.zoom ?? 0);
   gfx.update(dt, { paused, photo: photo.on, planet: planetMap.active, region: regionAt(player.pos), stage: !!campaign.stageScene,
     film: mode === 'story' && !campaign.free, smog: heavyFight()?.fx.smog || 0, foes: foesNow() });

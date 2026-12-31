@@ -3,9 +3,9 @@
 // Хранится в браузере одной записью (у новой графики своя, см. src/gfx/index.js); время, погода, вид и жесты — только на эту игру.
 // Значения по умолчанию — игра ровно такая, какой была без настроек.
 const KEY = 'tlsoh.settings';
-const DEF = { quality: null, volume: 1, music: 1, mouse: 1, counters: 0, radio: -1, battle: 'own', story: 1 };   // quality null — по видеокарте
+const DEF = { quality: null, volume: 1, music: 1, mouse: 1, counters: 0, radio: -1, battle: 'own', story: 1, flight: 'old' };   // quality null — по видеокарте
 const LIMITS = { volume: [0, 1], music: [0, 1], mouse: [0.25, 2.5] };
-const ALLOWED = { quality: [0, 1, 2], counters: [0, 1], radio: [-1, 0, 1, 2], battle: ['own', 'theme', 'off'], story: [0, 1] };
+const ALLOWED = { quality: [0, 1, 2], counters: [0, 1], radio: [-1, 0, 1, 2], battle: ['own', 'theme', 'off'], story: [0, 1], flight: ['old', 'new'] };
 const $ = (id) => document.getElementById(id);
 
 function load() {
@@ -20,9 +20,9 @@ function load() {
 
 export class Settings {
   // autoQuality — качество по видеокарте; onQuality(i), onBattleMusic(kind), onStoryMusic(on) — применить;
-  // hands — { on, set(on) }: жесты с камеры; can() — что сейчас можно в разделе «Мир»: { reset, photo }
-  constructor({ audio, camRig, gfx, env, radio, hands, autoQuality, onQuality, onBattleMusic, onStoryMusic, can }) {
-    Object.assign(this, { audio, camRig, gfx, env, radio, hands, autoQuality, onQuality, onBattleMusic, onStoryMusic, can });
+  // flight — { now, set(kind) }: прежний или новый полёт (player/flight.js); hands — { on, set(on) }: жесты с камеры; can() — что сейчас можно в разделе «Мир»: { reset, photo }
+  constructor({ audio, camRig, gfx, env, radio, flight, hands, autoQuality, onQuality, onBattleMusic, onStoryMusic, can }) {
+    Object.assign(this, { audio, camRig, gfx, env, radio, flight, hands, autoQuality, onQuality, onBattleMusic, onStoryMusic, can });
     this.v = load();
     this.baseSens = camRig.sensitivity;
     this.applied = 0;   // игра стартует на высоком
@@ -34,6 +34,7 @@ export class Settings {
       counters: saved('counters'), radio: saved('radio'), battle: saved('battle'), story: saved('story'),
       time: { get: () => env.T.name, set: (x) => env.setTime(x) },
       weather: { get: () => env.weatherIndex, set: (x) => env.setWeather(x) },
+      flight: { get: () => flight.now, set: (x) => this.set('flight', x) },
       view: { get: () => (camRig.first ? 1 : 0), set: (x) => { camRig.first = !!x; } },
       control: { get: () => (hands.on ? 1 : 0), set: (x) => hands.set(!!x) },
     };
@@ -59,6 +60,7 @@ export class Settings {
     this.radio.tune(v.radio);
     this.onBattleMusic(v.battle);
     this.onStoryMusic(!!v.story);
+    this.flight.set(v.flight);
   }
   reset() {
     this.gfx.setWant(true);

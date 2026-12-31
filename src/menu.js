@@ -9,7 +9,7 @@ const SCREENS = {
 };
 // Шаг между пунктами, градусы; мелкие пункты стоят теснее
 const STEP = { modes: 8.3, 'pause-btns': 7, 'story-chapters': 2.25, tabs: 5.6 }, MINOR = 5.4;
-const MODE_MOVES = { sim: 'hit', boss: 'boss', invasion: 'invasion', gronn: 'gronn', story: 'story' };
+const MODE_MOVES = { sim: 'hit', debug: 'hit', boss: 'boss', invasion: 'invasion', gronn: 'gronn', story: 'story' };
 
 const shownOrbs = (nav) => [...nav.children].filter((o) => !o.classList.contains('hidden'));
 

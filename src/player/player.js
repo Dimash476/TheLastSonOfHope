@@ -87,6 +87,7 @@ export class Player {
     this.stepIdx = 0;
     this.driven = null;  // функция (dt, input, camDir): телом управляет режим, а не игрок (серия ударов, сцены)
     this.lockDir = null; // направление на цель: корпус и удар идут туда, а не за камерой
+    this.feel = null;    // FlightFeel (flight.js): вираж, порывы, отставание ног; без него полёт как раньше
     this.wardrobe = 'suit';   // облик, выбранный в меню паузы (setSkin)
     this.noCape = false;
 
@@ -418,7 +419,7 @@ export class Player {
 
     // Пыль от полёта над самой землёй на большой скорости
     const alt = this.pos.y - this.groundY;
-    if (!this.grounded && this.speed > 90 && alt < 30 && Math.random() < 0.9) {
+    if (!this.grounded && this.speed > 90 && alt < 30 && !(this.feel?.live && !W.planetMap.active) && Math.random() < 0.9) {
       const k = 1 - alt / 30;
       W.dust.burst(new THREE.Vector3(this.pos.x, this.groundY + 1, this.pos.z), Math.ceil(3 * k), {
         size: [4, 10 * k + 4], speed: 10 + this.speed * 0.05, life: [1, 2.5], flat: true,
@@ -1126,7 +1127,8 @@ export class Player {
       flyQ = new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(x, y, z));
       // Крен в вираже: спина наклоняется к центру поворота (как у самолёта)
       const lat = this.latAccel.dot(x);
-      this.roll = damp(this.roll, -clamp(lat / 350, -1.25, 1.25), 6, dt);
+      const FL = this.feel?.live ? this.feel : null;
+      this.roll = damp(this.roll, FL ? FL.turn * 1.15 + FL.swayRoll : -clamp(lat / 350, -1.25, 1.25), 6, dt);
       if (!Number.isFinite(this.roll)) this.roll = 0;
       flyQ.multiply(new THREE.Quaternion().setFromAxisAngle(UP, this.roll + (this.barrel || 0)));
       // Воздушное торможение: корпус выпрямляется навстречу потоку
@@ -1143,6 +1145,11 @@ export class Player {
     this.flyK = !this.grounded && !this.falling && speed > 5 && !acting ? smoothstep(12, 55, speed) * (this.braking ? 0.3 : 1) : 0;
 
     this.root.position.copy(this.pos).addScaledVector(UP, 1.0);
+    // Порыв качает героя в кадре, а не камеру: сдвиг — вбок и по вертикали от камеры
+    if (this.feel?.k > 0 && this.flyK > 0) {
+      const S = this.feel.sway;
+      this.root.position.addScaledVector(_v.set(-camFlat.z, 0, camFlat.x), S.x * this.flyK).addScaledVector(UP, S.y * this.flyK);
+    }
     this.root.quaternion.copy(this.quat);
   }
 
@@ -1229,6 +1236,11 @@ export class Player {
     a.gust = smoothstep(30, 400, speed);
     a.climb = speed > 1 ? this.vel.y / speed : 0;
     a.hyper = damp(a.hyper || 0, this.calm ? 0 : smoothstep(1200, 2600, speed), 3, dt);   // гипер (W+Shift+E) и выше
+    // Ноги отстают в вираже и на рывке по вертикали, кулаки сжаты (в расслабленном полёте — наполовину)
+    const FL = this.feel?.live ? this.feel : null;
+    a.legX = FL ? FL.legX.x : damp(a.legX || 0, 0, 10, dt);
+    a.legY = FL ? FL.legY.x : damp(a.legY || 0, 0, 10, dt);
+    a.fist = damp(a.fist || 0, FL ? Math.max(this.punchT >= 0 || this.charge > 0 ? 1 : 0, this.flyK * (this.boosting || this.cruiseOn || this.dashT > 0 ? 1 : 0.6)) : 0, 9, dt);
     // Взгляд за камерой: угол между направлением камеры и лицом героя
     const fz = this.facing.x * camDir.x + this.facing.z * camDir.z;
     const fx = this.facing.z * camDir.x - this.facing.x * camDir.z;

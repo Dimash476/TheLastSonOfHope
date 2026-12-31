@@ -138,6 +138,7 @@
           <span class="txt"><b>Гронн</b><small>Старейший боец Ксаррона, один на один</small></span>
         </button>
       </div>
+      <div class="orb minor"><button id="mode-debug"><span class="dot"></span><span class="txt"><b>Отладка</b></span></button></div>
       <div class="orb minor"><button data-open="moves"><span class="dot"></span><span class="txt"><b>Приёмы</b></span></button></div>
       <div class="orb minor"><button data-open="settings"><span class="dot"></span><span class="txt"><b>Настройки</b></span></button></div>
     </nav>
@@ -212,6 +213,8 @@
         <section data-page="control">
           <div class="set-row"><label for="set-mouse">Скорость мыши</label><div class="range"><input type="range" id="set-mouse" min="25" max="250" step="5" /><span id="set-mouse-out"></span></div></div>
           <div class="set-row"><span class="lab">Вид</span><div class="choice" data-set="view"><button data-v="0">Из-за спины</button><button data-v="1">Из глаз</button></div></div>
+          <div class="set-row"><span class="lab">Полёт</span><div class="choice" data-set="flight"><button data-v="old">Прежний</button><button data-v="new">Новый</button></div></div>
+          <p class="note">Новый: камера ближе, крен в поворотах, ветер и брызги. Во всех режимах; скорости те же.</p>
           <div class="set-row"><span class="lab">Чем управлять</span><div class="choice" data-set="control"><button data-v="0">Мышь и клавиши</button><button data-v="1">Жесты с камеры</button></div></div>
           <p class="note">Жесты: нос — поворот, левая рука — полёт, кулак — ускорение, пальцы правой — во сколько раз.</p>
         </section>

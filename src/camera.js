@@ -22,6 +22,8 @@ export class ThirdPersonCamera {
     this.fov = camera.fov;
     this.focus = null;   // { pos, k, rate, dist, side, lift, fov } — камера поворачивается к цели, подходит к плечу и сужает угол
     this.shot = null;    // { pos, look, fov } — готовый кадр кинематографической сцены
+    this.flight = null;  // FlightFeel (player/flight.js): кадр полёта — дистанция, сдвиг, угол и крен отвечают на разгон и вираж
+    this.gap = 0;        // насколько стена придвинула камеру (в кадре полёта)
   }
 
   update(dt, input, player, city, shake) {
@@ -48,33 +50,52 @@ export class ThirdPersonCamera {
 
     const speed = player.vel.length();
     const k = smoothstep(40, 800, speed);
-    const distGoal = 5.5 + k * 7;
+    // Кадр полёта (настройка «Полёт»): w — его вес, old — доля прежней камеры от скорости. Прежний полёт: w = 0, old = 1.
+    // Героя забрала сцена — live снят, а k ещё гаснет: кадр переходит к прежнему без рывка
+    const FL = this.flight && (this.flight.live || this.flight.k > 0) && !this.shot ? this.flight : null, w = FL ? FL.k * (1 - fk) : 0;
+    const old = FL?.live ? 0 : 1;
+    const distGoal = 5.5 + k * 7 * old;
     this.dist = damp(this.dist, F ? distGoal + ((F.dist ?? distGoal) - distGoal) * fk : distGoal, F && fk > 0.3 ? 8 : 3, dt);
 
     // Камера чуть отстаёт на большой скорости — ощущение рывка
     const lagTarget = player.vel.clone().multiplyScalar(-0.006);
     if (lagTarget.length() > 5) lagTarget.setLength(5);
-    lagTarget.multiplyScalar(1 - fk);
+    lagTarget.multiplyScalar((1 - fk) * old);
     this.lag.x = damp(this.lag.x, lagTarget.x, 4, dt);
     this.lag.y = damp(this.lag.y, lagTarget.y, 4, dt);
     this.lag.z = damp(this.lag.z, lagTarget.z, 4, dt);
 
-    const target = player.pos.clone().add(new THREE.Vector3(0, 1.5 + (F?.lift ?? 0) * fk, 0));
+    const target = player.pos.clone().add(new THREE.Vector3(0, 1.5 - 0.5 * w + (F?.lift ?? 0) * fk, 0));
     const right = new THREE.Vector3(-this.direction.z, 0, this.direction.x).normalize();
-    target.addScaledVector(right, 0.55 + ((F?.side ?? 0.55) - 0.55) * fk); // камера чуть через правое плечо
+    let side = 0.55 + ((F?.side ?? 0.55) - 0.55) * fk; // камера чуть через правое плечо
+    if (w > 0) {
+      // Полёт: камера выше спины и вбок — тело видно целиком, а не одни ступни; прицел остаётся в центре
+      side += (FL.side - side) * w;
+      _f.copy(target).addScaledVector(right, side).addScaledVector(_b.crossVectors(right, this.direction), FL.up * w);
+      if (!city.isInside(_f)) target.copy(_f);
+    } else target.addScaledVector(right, side);
+    const dist = this.dist + ((FL ? FL.dist : 0) - this.dist) * w;
 
     // Не заходим внутрь зданий: идём от персонажа к камере и останавливаемся перед стеной
-    let d = this.dist;
+    let d = dist;
     const p = new THREE.Vector3();
     const steps = 12;
     for (let i = 1; i <= steps; i++) {
-      const t = (i / steps) * this.dist;
+      const t = (i / steps) * dist;
       p.copy(target).addScaledVector(this.direction, -t);
       if (city.isInside(p)) { d = Math.max(0.8, t - 0.6); break; }
     }
 
     // К стене приближаемся сразу (чтобы не заглядывать внутрь), отдаляемся плавно
-    this.curDist = this.curDist === undefined ? d : (d < this.curDist ? d : damp(this.curDist, d, 3, dt));
+    if (FL && this.curDist !== undefined) {
+      // В полёте сглаживаем только сам отъезд от стены: рывок и торможение должны читаться сразу
+      const g = dist - d;
+      this.gap = g > this.gap ? g : damp(this.gap, g, 3, dt);
+      this.curDist = Math.max(0.8, dist - this.gap);
+    } else {
+      this.curDist = this.curDist === undefined ? d : (d < this.curDist ? d : damp(this.curDist, d, 3, dt));
+      this.gap = 0;
+    }
     const pos = target.clone().addScaledVector(this.direction, -this.curDist).add(this.lag);
     pos.y = Math.max(pos.y, 0.4);
     const map = player.world.planetMap;
@@ -92,9 +113,11 @@ export class ThirdPersonCamera {
     this.camera.position.copy(pos);
     this.camera.lookAt(pos.clone().add(this.direction));
 
-    let fovTarget = 70 + 28 * k * (1 - 0.5 * fk);
+    if (w > 0 && FL.roll) this.camera.rotateZ(FL.roll * w);
+
+    let fovTarget = 70 + ((FL ? (FL.fov - 70) * w : 0) + 28 * k * old * (1 - w)) * (1 - 0.5 * fk);
     if (F?.fov) fovTarget += (F.fov - fovTarget) * fk;
-    this.baseFov = damp(this.baseFov ?? 70, fovTarget, F?.fov ? 9 : 4, dt);
+    this.baseFov = damp(this.baseFov ?? 70, fovTarget, F?.fov ? 9 : 4 + 14 * w, dt);
     // extraFov — толчки от ударов и «прицеливание» при зарядке
     this.camera.fov = this.baseFov + (this.extraFov || 0);
     // От первого лица (выбор — в настройках): глаза героя, взгляд — мышью. Голову срезает ближняя плоскость, плащ прячем.
@@ -125,6 +148,7 @@ export class ThirdPersonCamera {
       pos.y += 0.06;
       this.camera.position.copy(pos);
       this.camera.lookAt(pos.add(this.direction));
+      if (w > 0 && FL.roll) this.camera.rotateZ(FL.roll * w * 0.8);
     } else this.eye = null;
     // Кинематографический кадр: камера стоит там, где задумано
     if (this.shot) {

@@ -290,14 +290,18 @@ export class Soundscape {
     const air = player.grounded ? 0 : 1;
 
     // ---- полёт
-    this.capeGain.gain.setTargetAtTime(live * air * ss(speed, 15, 250) * 0.07 * (1 - inSpace), t, tc);
-    this.capeLfo.frequency.setTargetAtTime(5 + Math.min(speed, 500) * 0.02, t, 0.4);
+    // Ощущение полёта (player/flight.js): плащ хлопает сильнее на рывке, в порыве и на торможении
+    const FL = player.feel?.live ? player.feel : null, flap = FL ? 0.7 + 1.1 * Math.abs(FL.acc) + 1.3 * FL.gust + 0.5 * Math.abs(FL.turn) : 1;
+    this.capeGain.gain.setTargetAtTime(live * air * ss(speed, 15, 250) * 0.07 * (1 - inSpace) * flap, t, tc);
+    this.capeLfo.frequency.setTargetAtTime((5 + Math.min(speed, 500) * 0.02) * (0.75 + 0.25 * flap), t, 0.4);
     this.sonicGain.gain.setTargetAtTime(live * (player.calm ? 0 : 1) * ss(speed / 343, 0.9, 2.5) * 0.22 * (1 - inSpace), t, 0.25);
     this.highGain.gain.setTargetAtTime(live * ss(cam.y, 400, 6000) * (1 - inSpace) * (0.01 + 0.03 * ss(speed, 50, 900)), t, 0.3);
     this.spaceGain.gain.setTargetAtTime(live * ss(inSpace, 0.3, 0.9) * 0.05, t, 1);
     // «Вжух» мимо зданий: ближайшая секция в радиусе 30 м
+    // На сверхзвуке за кадр — десяток метров: стены слышно дальше и чаще
+    const quick = FL ? ss(speed, 150, 500) : 0;
     if (!paused && air && speed > 35 && cam.y < 600) {
-      city.sphereQuery(player.center, 30, _segs);
+      city.sphereQuery(player.center, 30 + 20 * quick, _segs);
       let best = 1e9, bp = null;
       for (const s of _segs) {
         city.closestPoint(s, player.center, _v);
@@ -307,13 +311,13 @@ export class Soundscape {
       // «Вжух» — только при настоящем пролёте мимо: расстояние заметно уменьшалось
       // и начало расти (а не когда летим вдоль стены на одном расстоянии)
       if (best < this.minNearest) this.minNearest = best;
-      const passing = this.minNearest < 12 && best > this.minNearest + 2.5 && this.approachedFrom - this.minNearest > 6;
-      if (bp && passing && speed > 45 && this.t - this.lastPass > 0.9) {
+      const passing = this.minNearest < 12 + 16 * quick && best > this.minNearest + 2.5 && this.approachedFrom - this.minNearest > 6;
+      if (bp && passing && speed > 45 && this.t - this.lastPass > 0.9 - 0.55 * quick) {
         this.passBy(speed, this.passPoint || bp);
         this.lastPass = this.t;
       }
       if (best <= this.minNearest + 0.01) this.passPoint = bp;
-      if (passing || best > 25) { this.minNearest = best; this.approachedFrom = best; }
+      if (passing || best > 25 + 20 * quick) { this.minNearest = best; this.approachedFrom = best; }
       this.approachedFrom = Math.max(this.approachedFrom || 0, best);
       this.prevNearest = best;
     } else { this.prevNearest = 1e9; this.minNearest = 1e9; this.approachedFrom = 0; }

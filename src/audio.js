@@ -1065,8 +1065,10 @@ export class GameAudio {
     const t = this.ctx.currentTime;
     const k = Math.min(1, speed / 500);
     // В вакууме звук ветра пропадает
-    this.windGain.gain.setTargetAtTime(paused ? 0 : (0.02 + k * 0.35) * (1 - inSpace), t, 0.1);
-    this.windFilter.frequency.setTargetAtTime(250 + Math.min(speed, 2000) * 2.5, t, 0.1);
+    // windMod (полёт, player/flight.js): на ровном ходу ветер тише, на рывке, в порыве и у стен — сильнее
+    const m = this.windMod;
+    this.windGain.gain.setTargetAtTime(paused ? 0 : (0.02 + k * 0.35) * (1 - inSpace) * (m ? m.g : 1), t, 0.1);
+    this.windFilter.frequency.setTargetAtTime((250 + Math.min(speed, 2000) * 2.5) * (m ? m.f : 1), t, 0.1);
     this.rainGain.gain.setTargetAtTime(paused ? 0 : rain * 0.12, t, 0.3);
     // Музыка из music/ идёт мимо общего выхода: под громким звуком её приглушаем здесь, возвращается за ~1,5 с
     const mdt = Math.min(0.1, t - (this.musicT || t));

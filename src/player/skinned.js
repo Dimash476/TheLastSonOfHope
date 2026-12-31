@@ -26,6 +26,8 @@ const LIMBS = [
 const _q = new THREE.Quaternion();
 const _inv = new THREE.Quaternion();
 const DOWN = new THREE.Vector3(0, -1, 0);
+const _eu = new THREE.Euler();
+const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'], BEND = [1.35, 1.65, 0.95];   // сгиб трёх суставов в кулаке, рад
 
 export const boneShortName = (n) => n.replace(/^mixamorig:?/, '').replace(/_\d+$/, '');
 
@@ -157,5 +159,20 @@ export class SkinnedHero {
     // Покачивание таза по высоте
     const bob = rig.j.pelvis.position.y - 1.0;
     this.byName.Hips.bone.position.y = this.hipsBindPos.y + bob / this.hipsParentScale;
+  }
+
+  // Кулаки: k 0 — ладонь как в файле, 1 — сжат. Вызывать после sync: он каждый кадр возвращает пальцы на место
+  curl(k) {
+    for (const s of ['Left', 'Right']) {
+      const sg = s === 'Right' ? -1 : 1;
+      for (let f = 0; f < 4; f++) for (let n = 1; n <= 3; n++) {
+        const b = this.byName[`${s}Hand${FINGERS[f]}${n}`]?.bone;
+        if (b) b.quaternion.multiply(_q.setFromEuler(_eu.set(BEND[n - 1] * k, 0, n === 1 ? (f - 1.5) * 0.05 * sg * k : 0)));
+      }
+      for (let n = 1; n <= 3; n++) {
+        const b = this.byName[`${s}HandThumb${n}`]?.bone, a = (n === 1 ? 0.35 : 0.7) * k;
+        if (b) b.quaternion.multiply(_q.setFromEuler(_eu.set(n === 1 ? 0.3 * k : a * 0.4, 0, -sg * a)));
+      }
+    }
   }
 }

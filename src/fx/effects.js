@@ -113,10 +113,11 @@ export class Effects {
     this.cone.visible = false;
     this.cone.renderOrder = 8;
     this.conePeak = 0;
+    this.coneNear = 3.5;
     // Камера вплотную к герою (удар одним кадром во Вторжении) оказывается внутри конуса: он лёг бы пеленой на полкадра.
     // Где камера, известно только к отрисовке: кадр сцены ставит её после эффектов
     this.cone.onBeforeRender = (r, s, cam) => {
-      this.coneMat.uniforms.uOpacity.value = this.conePeak * 0.55 * smoothstep(3.5, 6, cam.position.distanceTo(this.cone.position));
+      this.coneMat.uniforms.uOpacity.value = this.conePeak * 0.55 * smoothstep(this.coneNear, this.coneNear + 2.5, cam.position.distanceTo(this.cone.position));
     };
     scene.add(this.cone);
 
@@ -397,7 +398,10 @@ export class Effects {
       }
     }
     const m = speed / MACH;
-    const peak = player.captured || player.calm || player.sceneFire ? 0 : smoothstep(0.85, 1.0, m) * (1 - smoothstep(1.05, 1.6, m) * 0.75);
+    // В кадре полёта камера близко: конус короче неё (иначе она внутри и видит пелену) и живёт только миг перехода через звук
+    const FL = player.feel?.live ? player.feel : null;
+    const peak = player.captured || player.calm || player.sceneFire ? 0 : smoothstep(0.85, 1.0, m) * (1 - smoothstep(1.05, 1.6, m) * (FL ? 1 : 0.75));
+    this.coneNear = FL ? 2 : 3.5;
     this.conePeak = peak;
     this.coneMat.uniforms.uTime.value = this.time;
     this.cone.visible = peak > 0.01;
@@ -405,14 +409,16 @@ export class Effects {
       const dir = player.vel.clone().normalize();
       this.cone.position.copy(player.pos).add(new THREE.Vector3(0, 1.0, 0)).addScaledVector(dir, 1.2);
       this.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.negate());
-      const len = 6 + 4 * smoothstep(1, 2, m);
-      this.cone.scale.set(2.2, 2.2, len);
+      const len = FL ? FL.dist * 0.5 : 6 + 4 * smoothstep(1, 2, m);
+      this.cone.scale.set(FL ? 1.5 : 2.2, FL ? 1.5 : 2.2, len);
     }
 
     // Линии скорости
     const k = smoothstep(60, 500, speed);
-    this.lineMat.opacity = k * 0.35;
-    this.lines.visible = k > 0.01;
+    // В кадре полёта (player/flight.js) вместо линий, приклеенных к экрану, — струи воздуха в самом мире; в космосе линии остаются
+    const lk = player.feel?.live ? 1 - player.feel.airK : 1;
+    this.lineMat.opacity = k * 0.35 * lk;
+    this.lines.visible = k * lk > 0.01;
     if (this.lines.visible) {
       const move = speed * dt * 0.35;
       const len = 1 + k * 14;
