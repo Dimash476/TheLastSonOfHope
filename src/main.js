@@ -50,6 +50,7 @@ import { WildSound } from './wildsound.js';
 import { BossBattle } from './boss/battle.js';
 import { DIFFICULTY, Invasion } from './boss/invasion.js';
 import { GronnFight } from './gronn/fight.js';
+import { Inspect } from './inspect.js';
 import { installSunFog, createGodRaysPass, createGradePass, updateCinematic } from './fx/cinematic.js';
 import { cityShape, URBAN_K } from './world/layout.js';
 import { Galaxy } from './world/galaxy.js';
@@ -404,7 +405,7 @@ const townLife = () => simLike() || (mode === 'story' && campaign.free && campai
 // Тема боя сама подключается к audio.muffle. Чтобы её слушался ползунок «Музыка», подставляем ей канал музыки
 invasion.theme.audio = new Proxy(audio, { get: (a, k) => (k === 'muffle' ? a.musicOut : a[k]) });
 const gfx = world.gfx = new SimGraphics({ renderer, scene, camera, composer, bloom, mainPass, impactPass, env, city, props, traffic, player, trees, nature, dust, sparks, terrainFX, effects });
-gfx.firstPerson = () => camRig.first && !photo.on;
+gfx.firstPerson = () => camRig.first && !photo.on && !inspect.active;
 { const draw = bokeh.render; bokeh.render = function (...a) { gfx.hideOwn(true); draw.apply(this, a); gfx.hideOwn(false); }; }
 // Новая графика — во всех режимах; облака и горы считаются в фоне уже в меню, к началу игры всё готово
 player.model.ready.then(() => gfx.setMode(true));
@@ -532,6 +533,7 @@ function enterMode(m, storyAt = {}) {
   kbm.spinF = m === 'invasion' || m === 'gronn';
   battleMusic(settings.v.battle);
   feel.stop();
+  inspect.off();
 }
 // Полёт (настройки): один выбор на все режимы
 function setFlight(kind) { feel.want = kind === 'new'; }
@@ -827,9 +829,12 @@ const photoUI = document.getElementById('photo-ui');
 const photoFilterEl = document.getElementById('photo-filter');
 const photoFlash = document.getElementById('photo-flash');
 const _pc = new THREE.Vector3();
+// Осмотр героя на P: мир живёт, камера ходит вокруг героя (src/inspect.js)
+const inspect = new Inspect(camera, camRig, player, city);
 function setPhoto(on) {
   photo.on = on;
   if (on) {
+    inspect.off();
     _pc.copy(player.pos).setY(player.pos.y + 1.1);
     const off = camera.position.clone().sub(_pc);
     photo.dist = THREE.MathUtils.clamp(off.length(), 1.2, 60);
@@ -878,7 +883,7 @@ function savePhoto() {
   audio.ctx && soundscape.shutter?.(camera.position.clone());
 }
 renderer.domElement.addEventListener('wheel', (e) => {
-  if (!photo.on) return;
+  if (!photo.on) { if (!paused) inspect.zoom(e.deltaY); return; }
   photo.dist = THREE.MathUtils.clamp(photo.dist * (e.deltaY > 0 ? 1.12 : 0.89), 0.9, 120);
 }, { passive: true });
 
@@ -889,7 +894,12 @@ const slowBadge = document.getElementById('slowmo-badge');
 
 // Фоторежим: фильтры, рамка, снимок
 window.addEventListener('keydown', (e) => {
-  if (!photo.on || paused) return;
+  if (paused) return;
+  if (!photo.on) {
+    // Подсказка — только вне боёв и Сюжета: там клавиши живут на экране «Приёмы»
+    if (e.code === 'KeyP' && !e.repeat && inspect.toggle() && simLike()) hud.toast('Осмотр: мышь — вокруг героя, колесо — ближе и дальше, ↑ ↓ — выше и ниже, P — назад', 4);
+    return;
+  }
   const n = e.code.startsWith('Digit') ? Number(e.code.slice(5)) : 0;
   if (n >= 1 && n <= FILTERS.length) { photo.filter = n - 1; grade.uniforms.uFilter.value = photo.filter; photoFilterEl.textContent = FILTERS[photo.filter]; }
   if (e.code === 'KeyL') { photo.letter = !photo.letter; grade.uniforms.uLetter.value = photo.letter ? 1 : 0; }
@@ -907,6 +917,7 @@ function resetWorld(quiet = false) {
   dust.clear();
   sparks.clear();
   player.breath.clear();
+  player.laser.heat.clear();
   effects.clear();
   invasion.combo?.clearScars();
   fire.clear();
@@ -965,6 +976,7 @@ function step(dt, active) {
     updatePhotoCamera(dt);
   } else if (active) {
     kbm.update();
+    inspect.take(input);
     hands.update(dt, player, camRig.sensitivity);
     updateCtrlBadge();
     if (input.slowmo) {
@@ -1032,6 +1044,7 @@ function step(dt, active) {
   }
 
   if (!photo.on) camRig.update(dt, input, player, city, effects.shakeOffset);
+  if (!photo.on) inspect.update(dt);
   // Гронн: один режиссёр кадра на весь бой — стыки без прыжков
   if (gronn.active && !photo.on) gronn.afterCamera(dt);
   env.update(dt, player.pos, camera, !paused && !photo.on);
@@ -1096,7 +1109,7 @@ function step(dt, active) {
   impactPass.uniforms.uFrame.value = effects.frame;
   impactPass.uniforms.uCharge.value = effects.chargeK;
   impactPass.uniforms.uSlow.value = heavyFight()?.fx.slowK ?? 0;
-  impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6) * (feel.live ? feel.rush : 1);
+  impactPass.uniforms.uSpeed.value = THREE.MathUtils.smoothstep(player.vel.length(), 150, 3000) * (1 - env.altitudeK * 0.6) * (feel.live ? feel.rush : 1) * (1 - inspect.k);
   camRig.extraFov = effects.fovKick - effects.chargeK * 9 - (heavyFight()?.fx.zoom ?? 0);
   gfx.update(dt, { paused, photo: photo.on, planet: planetMap.active, region: regionAt(player.pos), stage: !!campaign.stageScene,
     film: mode === 'story' && !campaign.free, smog: heavyFight()?.fx.smog || 0, foes: foesNow() });

@@ -305,7 +305,8 @@ export class Effects {
     this.airs.push({ mesh, t: 0, life, radius, amp, flat: type === 'flat', fit: type === 'shell' ? 0.4 : type === 'flat' ? 0.7 : 0.45, dir: dir && dir.clone(), speed });
   }
 
-  get airOn() { return this.airs.length > 0; }
+  // haze — дрожащий горячий воздух вокруг лазера (player/heatray.js)
+  get airOn() { return this.airs.length > 0 || !!this.haze; }
 
   // Кадр удара, как в комиксе: два кадра картинка — жёсткий чёрно-белый негатив, третий — цветной.
   // Не чаще раза в 0,4 с

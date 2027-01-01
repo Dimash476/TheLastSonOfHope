@@ -12,6 +12,8 @@ const MUSIC_VOLUME = 0.55;
 const BUS_DIST = [0, 30, 70, 150, 300, 600, 1200, 2500];
 // Потолок одновременных звуков: при 200 обрушение квартала забивало звуковой поток, и звук трещал
 const MAX_VOICES = 140;
+// Насколько рык луча героя громче, чем в конце зарядки, когда луч горит в полную силу; и прибавка при усилении
+const HOLD = 1.1, HOLD_BOOST = 0.8;
 // Гранулы (щебень, осколки) — заранее отфильтрованный шум по полосам, без фильтра на каждую:
 // фильтр с автоматикой на сотни гранул в секунду и был главной нагрузкой звукового потока
 const GRAIN_BANDS = 16, GRAIN_F0 = 120, GRAIN_F1 = 10000, GRAIN_LEN = 0.7;
@@ -201,9 +203,10 @@ export class GameAudio {
   // Постоянные каналы по дальности: громкость, «глухость», задержка (скорость звука), эхо
   buildBuses() {
     const ctx = this.ctx;
+    this.worldK = 1;
     this.buses = BUS_DIST.map((d, i) => {
       const g = ctx.createGain();
-      g.gain.value = 1 / (1 + d / 70);
+      g.gain.value = g.base = 1 / (1 + d / 70);
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.value = Math.max(350, 18000 * Math.exp(-d / 450));
@@ -334,8 +337,12 @@ export class GameAudio {
   // power 0..1 — мощность луча: тяжёлый перегруженный рёв на самых низах, грязная середина, треск разрядов.
   buildLaser() {
     const ctx = this.ctx;
-    this.laserOut = ctx.createGain(); this.laserOut.gain.value = 0.9;
-    this.laserOut.connect(this.master);
+    this.laserOut = ctx.createGain();
+    this.laserLow = ctx.createBiquadFilter(); this.laserLow.type = 'lowshelf'; this.laserLow.frequency.value = 90;
+    this.laserOut.connect(this.laserLow).connect(this.master);
+    const loud = this.laserVol ?? 1;
+    this.laserOut.gain.value = 0.9 * loud;
+    this.laserLow.gain.value = loud > 1 ? -8 : 0;
     // --- зарядка: две пилы через фильтр и перегруз, снизу суб, громкость «дрожит» всё быстрее
     this.chgOsc = [ctx.createOscillator(), ctx.createOscillator()];
     this.chgOsc[0].type = 'sawtooth'; this.chgOsc[1].type = 'sawtooth';
@@ -465,20 +472,41 @@ export class GameAudio {
   }
 
   setLaserBoost(k) { this.laserBoost = k; }
+  // Громкость лазера целиком: рёв луча, выстрел и включение усиления. 1 — у генерала, громче — у героя (player/laser.js).
+  // Общий выход и так почти на пределе из-за самого низкого баса: громче делаем всё, что слышно, а бас ниже 90 Гц оставляем
+  // на месте — иначе вся прибавка уйдёт в него
+  setLaserVolume(k) {
+    if (k === this.laserVol) return;
+    this.laserVol = k;
+    if (!this.laserOut) return;
+    const t = this.ctx.currentTime;
+    this.laserOut.gain.setTargetAtTime(0.9 * k, t, 0.05);
+    this.laserLow.gain.setTargetAtTime(k > 1 ? -8 : 0, t, 0.05);
+  }
+
+  // Пока жжёт герой, остальной мир (обрушения, взрывы) чуть тише: голос луча под ним не тонет. k — во сколько раз
+  duckWorld(k) {
+    if (k === this.worldK || (k !== 1 && Math.abs(k - this.worldK) < 0.02)) return;
+    this.worldK = k;
+    for (const b of this.buses) b.gain.setTargetAtTime(b.base * k, this.ctx.currentTime, 0.08);
+  }
 
   setLaser(charge, power) {
     if (!this.ctx) return;
     if (!this.laserOut) this.buildLaser();
     const t = this.ctx.currentTime, k = 0.04;
-    // Рык зарядки растёт снизу, а не пищит; при выстреле уходит под рёв луча
-    const f = 58 + 240 * Math.pow(charge, 1.6);
+    // Рык зарядки растёт снизу, а не пищит. У генерала при выстреле он уходит под рёв луча, а у героя остаётся и держится,
+    // пока горит луч: сам рёв и треск без него на слух — просто ещё одно разрушение. Чуть плывёт, с усилением садится ниже
+    const hero = this.laserVol > 1, b = this.laserBoost || 0, hold = hero ? power : 0;
+    const f = (58 + 240 * Math.pow(charge, 1.6)) * (1 + hold * (0.02 * Math.sin(t * 5.3) + 0.014 * Math.sin(t * 8.7) - 0.2 * b));
     this.chgOsc[0].frequency.setTargetAtTime(f, t, k);
     this.chgOsc[1].frequency.setTargetAtTime(f * 1.012, t, k);
-    this.chgFilter.frequency.setTargetAtTime(170 + 1300 * charge * charge, t, k);
+    this.chgFilter.frequency.setTargetAtTime(170 + (1300 + 500 * hold) * charge * charge, t, k);
     this.chgLfo.frequency.setTargetAtTime(5 + 32 * charge * charge, t, k);
-    this.chgGain.gain.setTargetAtTime(charge * charge * 0.1 * (1 - power * 0.85), t, k);
+    this.chgGain.gain.setTargetAtTime(charge * charge * 0.1 * (hero ? 1 + (HOLD + HOLD_BOOST * b) * power : 1 - power * 0.85), t, k);
+    this.duckWorld(1 - 0.4 * hold);
     this.chgSubGain.gain.setTargetAtTime(charge * 0.26 * (1 - power * 0.6), t, k);
-    const rel = power > 0.01 ? 0.05 : 0.12, b = this.laserBoost || 0;
+    const rel = power > 0.01 ? 0.05 : 0.12;
     this.buzzGain.gain.setTargetAtTime(power * 0.26, t, rel);
     this.plasmaFilter.frequency.setTargetAtTime(300 + (1500 + 1100 * b) * power, t, 0.08);
     this.plasmaFm.gain.setTargetAtTime(3 + 9 * b, t, 0.08);
@@ -495,19 +523,21 @@ export class GameAudio {
   // Вспышка выстрела: тяжёлый хлопок, тон обрушивается вниз
   laserIgnite() {
     if (!this.ctx) return;
-    this.boom(0.35);
-    this.noiseBurst({ dur: 0.5, freq: 3200, sweepTo: 180, type: 'lowpass', gain: 0.4, attack: 0.003 });
-    this.tone({ dur: 0.45, from: 200, to: 32, gain: 0.34, type: 'sawtooth' });
-    this.tone({ dur: 0.7, from: 70, to: 28, gain: 0.45 });
+    const v = Math.min(this.laserVol ?? 1, 2);
+    this.boom(0.35 * v);
+    this.noiseBurst({ dur: 0.5, freq: 3200, sweepTo: 180, type: 'lowpass', gain: 0.4 * v, attack: 0.003 });
+    this.tone({ dur: 0.45, from: 200, to: 32, gain: 0.34 * v, type: 'sawtooth' });
+    this.tone({ dur: 0.7, from: 70, to: 28, gain: 0.45 * v });
   }
 
   // Включение усиления: короткий тяжёлый удар, тон проваливается на самое дно
   laserBoostHit() {
     if (!this.ctx) return;
-    this.boom(0.4);
-    this.noiseBurst({ dur: 0.35, freq: 2200, sweepTo: 120, type: 'lowpass', gain: 0.35, attack: 0.002 });
-    this.tone({ dur: 0.4, from: 140, to: 26, gain: 0.34, type: 'sawtooth' });
-    this.tone({ dur: 0.55, from: 60, to: 24, gain: 0.42 });
+    const v = Math.min(this.laserVol ?? 1, 2);
+    this.boom(0.4 * v);
+    this.noiseBurst({ dur: 0.35, freq: 2200, sweepTo: 120, type: 'lowpass', gain: 0.35 * v, attack: 0.002 });
+    this.tone({ dur: 0.4, from: 140, to: 26, gain: 0.34 * v, type: 'sawtooth' });
+    this.tone({ dur: 0.55, from: 60, to: 24, gain: 0.42 * v });
   }
 
   // Данные о месте: urban 0..1 (центр города у земли — 1), park 0..1 (пригород/зелень), night, rain
@@ -571,7 +601,7 @@ export class GameAudio {
     this.rainGain.disconnect(); this.rainGain.connect(this.master);
     this.chargeGain.disconnect(); this.chargeGain.connect(this.master);
     if (this.chargeAirGain) { this.chargeAirGain.disconnect(); this.chargeAirGain.connect(this.master); }
-    if (this.laserOut) { this.laserOut.disconnect(); this.laserOut.connect(this.master); }
+    if (this.laserOut) { this.laserLow.disconnect(); this.laserLow.connect(this.master); }
     if (this.breathOut) { this.breathOut.disconnect(); this.breathOut.connect(this.master); }
     this.voices = 0;
   }

@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { groundHeight } from '../world/layout.js';
+import { WORLD } from '../config.js';
+import { HeatRay } from './heatray.js';
 
 // Лазер из глаз (удерживать Z): два раскалённых луча от глаз героя в точку прицела.
-// Луч «шагает» вдоль направления камеры до первого препятствия: здание (плавит секцию),
-// земля (оставляет подпалину), машина (взрывается), вертолёт (сбит), деревья и фонари.
-// Людей не ранит — только пугает. Все тяжёлые эффекты — с частотой ~8 раз в секунду.
-// Z + ЛКМ — усиление, пока держишь: плотный красный поток извивается и бьёт сильнее, звук грубее и плотнее.
+// Луч «шагает» вдоль направления камеры до первого препятствия: здание, земля, машина (взрывается), вертолёт (сбит),
+// деревья и фонари. Людей не ранит — только пугает. Все тяжёлые эффекты — с частотой ~8 раз в секунду.
+// Обычный луч героя дома режет: на стене остаётся борозда. Z + ЛКМ — усиление, пока держишь: толще, краснее, бьёт
+// сильнее и рушит дома, звук грубее и плотнее. Вид луча героя — heatray.js.
+// У генерала (boss/xarg.js) наведение то же, а луч прежний: раскалённо-белая трубка, дома под ним рушатся.
 
 const RANGE = 3000;        // луч героя
 const XARG_RANGE = 1200;   // луч генерала
@@ -23,15 +26,30 @@ const _fwd = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _left = new THREE.Vector3();
 const Z = new THREE.Vector3(0, 0, 1);
+const HERO_VOLUME = 5;       // луч героя громче (по замеру +6 дБ на слышимых частотах); у генерала — как был
+
+// Где луч входит в коробку секции: расстояние и нормаль грани
+function enter(s, o, d) {
+  let t = -Infinity, far = Infinity, axis = 'x';
+  for (const [a, lo, hi] of [['x', s.x - s.w / 2, s.x + s.w / 2], ['y', s.y0, s.y0 + s.h], ['z', s.z - s.d / 2, s.z + s.d / 2]]) {
+    if (Math.abs(d[a]) < 1e-9) { if (o[a] < lo || o[a] > hi) return null; continue; }
+    const t0 = ((d[a] > 0 ? lo : hi) - o[a]) / d[a], t1 = ((d[a] > 0 ? hi : lo) - o[a]) / d[a];
+    if (t0 > t) { t = t0; axis = a; }
+    far = Math.min(far, t1);
+  }
+  if (t > far || t < 0) return null;
+  const n = new THREE.Vector3();
+  n[axis] = -Math.sign(d[axis]);
+  return { t, n };
+}
 
 export class EyeLaser {
-  // orange — луч героя: обычный оранжевый, усиленный красный. Без него — раскалённо-белый луч генерала
-  constructor(scene, world, { orange = false } = {}) {
+  // hero — луч героя (heatray.js). Без него — луч генерала
+  constructor(scene, world, { hero = false } = {}) {
     this.world = world;
-    this.range = orange ? RANGE : XARG_RANGE;
-    this.hue = orange
-      ? { g: [0.3, 1.1], b: [0.05, 0.15], glow: [3, 0.7, 0.06] }
-      : { g: [0.35, 1.9], b: [0.2, 1.4], glow: [3, 0.25, 0.12] };
+    this.range = hero ? RANGE : XARG_RANGE;
+    this.heat = hero ? new HeatRay(scene, world) : null;
+    this.loudT = 0;           // сколько ещё держать громкость героя после выстрела, с
     this.charge = 0;          // накопление 0..1
     this.power = 0;           // мощность луча 0..1
     this.boost = 0;           // усиление 0..1
@@ -47,61 +65,121 @@ export class EyeLaser {
     this.hit = new THREE.Vector3();
     this.group = new THREE.Group();
     this.group.visible = false;
+    if (hero) return;
     scene.add(this.group);
 
     const mk = (color, opacity) => new THREE.MeshBasicMaterial({
       color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
     });
-    // Оболочки луча. uSoft 0 — ровная трубка, больше — край мягко сходит на нет.
-    // uWrithe — поток извивается и бугрится, волны бегут от глаз к цели. uRip — по нему бегут вспышки и спираль
-    const shell = (color, opacity, blending = THREE.AdditiveBlending) => new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending, toneMapped: false,
-      uniforms: { uColor: { value: color }, uOpacity: { value: opacity }, uSoft: { value: 0 }, uRip: { value: 0 }, uWrithe: { value: 0 }, uT: { value: 0 } },
-      vertexShader: `uniform float uWrithe; uniform float uT; varying vec3 vN; varying vec3 vV; varying vec3 vAx; varying float vD; varying float vA;
-        void main() {
-          float d = position.z * length(modelMatrix[2].xyz), k = uWrithe * smoothstep(0.0, 5.0, d);
-          vec3 p = position;
-          p.xy *= 1.0 + k * (0.22 * sin(d * 0.31 - uT * 47.0) + 0.14 * sin(d * 0.83 - uT * 61.0));
-          p.xy += k * 0.3 * vec2(sin(d * 0.19 - uT * 33.0), cos(d * 0.23 - uT * 39.0));
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          vN = normalMatrix * normal; vV = -mv.xyz; vAx = normalMatrix * vec3(0.0, 0.0, 1.0); vD = d; vA = uv.x;
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: `uniform vec3 uColor; uniform float uOpacity; uniform float uSoft; uniform float uRip; uniform float uT; varying vec3 vN; varying vec3 vV; varying vec3 vAx; varying float vD; varying float vA;
-        void main() {
-          // Край считаем поперёк оси трубки: вдоль оси, из-за спины героя, луч иначе гаснет целиком
-          vec3 V = normalize(vV), ax = normalize(vAx);
-          float edge = pow(max(0.001, abs(dot(normalize(vN), normalize(V - ax * dot(V, ax) + vec3(0.0001))))), uSoft);
-          float run = (0.72 + 0.28 * sin(vD * 1.7 - uT * 70.0)) * (0.8 + 0.2 * sin(vD * 0.6 - uT * 31.0));
-          float spiral = smoothstep(0.2, 1.0, sin(vA * 18.85 + vD * 0.9 - uT * 85.0));
-          vec3 col = uColor * (1.0 + uRip * (spiral * 1.2 + (run - 0.7) * 1.5));
-          gl_FragColor = vec4(col, uOpacity * edge * mix(1.0, (0.55 + 0.45 * run) * smoothstep(0.0, 1.5, vD), uRip));
-        }`,
-    });
-    // Цилиндр длиной 1 вдоль +Z, начало в 0 — растягиваем на длину луча. Кольца гуще у глаз: там поток извивается плавно
-    const tube = new THREE.CylinderGeometry(1, 1, 1, 12, 90, true).translate(0, 0.5, 0).rotateX(Math.PI / 2);
-    const rings = tube.attributes.position;
-    for (let i = 0; i < rings.count; i++) rings.setZ(i, rings.getZ(i) * rings.getZ(i));
-    const coreMat = this.coreMat = shell(new THREE.Color(5, 2.2, 1.6), 1);
-    const glowMat = this.glowMat = shell(new THREE.Color(3, 0.25, 0.12), 0.45);
-    // Плотное тело усиленного луча: не прибавляется к фону, а закрывает его, поэтому остаётся красным и над светлым городом
-    const rageMat = this.rageMat = shell(new THREE.Color(2, 0.01, 0.005), 0, THREE.NormalBlending);
-    rageMat.uniforms.uSoft.value = 0.45;
-    rageMat.uniforms.uRip.value = 1;
+    // Цилиндр длиной 1 вдоль +Z, начало в 0 — растягиваем на длину луча
+    const tube = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true).translate(0, 0.5, 0).rotateX(Math.PI / 2);
+    this.coreMat = mk(new THREE.Color(5, 2.2, 1.6), 1);
+    this.glowMat = mk(new THREE.Color(3, 0.25, 0.12), 0.45);
+    this.coreMat.fog = this.glowMat.fog = false;
     this.beams = [0, 1].map(() => {
-      const core = new THREE.Mesh(tube, coreMat), glow = new THREE.Mesh(tube, glowMat), rage = new THREE.Mesh(tube, rageMat);
-      core.frustumCulled = glow.frustumCulled = rage.frustumCulled = false;
-      rage.renderOrder = 1;
+      const core = new THREE.Mesh(tube, this.coreMat), glow = new THREE.Mesh(tube, this.glowMat);
+      core.frustumCulled = glow.frustumCulled = false;
       glow.renderOrder = 2;
       core.renderOrder = 3;
-      this.group.add(core, glow, rage);
-      return { core, glow, rage };
+      this.group.add(core, glow);
+      return { core, glow };
     });
     const ball = new THREE.SphereGeometry(1, 12, 8);
     this.eyeGlow = [0, 1].map(() => { const m = new THREE.Mesh(ball, mk(new THREE.Color(4, 0.6, 0.35), 0.9)); this.group.add(m); return m; });
     this.hitGlow = new THREE.Mesh(ball, mk(new THREE.Color(5, 1.6, 0.7), 0.85));
     this.hitHalo = new THREE.Mesh(ball, mk(new THREE.Color(2.5, 0.3, 0.1), 0.35));
     this.group.add(this.hitGlow, this.hitHalo);
+  }
+
+  // Башни-конусы, купола и статуи город хранит коробками, и луч гас бы в воздухе у их угла. Здесь — касание самой формы:
+  // false — луч прошёл мимо неё. Точка и нормаль — в res
+  touch(origin, dir, res) {
+    const s = res.seg;
+    if (!s.mesh || !(s.slot >= 0)) return true;
+    const ray = this.ray ??= new THREE.Raycaster();
+    const probe = this.probe ??= new THREE.Mesh(s.mesh.geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    probe.geometry = s.mesh.geometry;
+    s.mesh.getMatrixAt(s.slot, probe.matrixWorld);
+    ray.set(origin, dir);
+    const h = ray.intersectObject(probe, false)[0];
+    if (!h) return false;
+    res.dist = h.distance;
+    // Форма растянута по осям неравномерно — нормаль поворачиваем обратной матрицей
+    res.n = h.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(probe.matrixWorld)).normalize();
+    if (res.n.dot(dir) > 0) res.n.negate();
+    return true;
+  }
+
+  // Поиск препятствия шагает на метры и заходит за поверхность: для борозды и света нужна точная точка на ней и нормаль
+  refine(origin, dir, res) {
+    const city = this.world.city;
+    this.hitN = null;
+    this.water = false;
+    if (!res.seg && !res.ground) return;
+    if (res.n) { this.hitN = res.n; return; }
+    if (res.seg) {
+      // Секция — коробка: грань, через которую вошёл луч. Поиск берёт секции с запасом, и на стыке этажей настоящая — соседняя
+      let s = res.seg, h = enter(s, origin, dir);
+      for (let d = Math.max(0, res.dist - 1); !h && d < res.dist + 3; d += 0.15) {
+        s = city.segAt(_v.copy(origin).addScaledVector(dir, d));
+        h = s && s.type !== 'shape' ? enter(s, origin, dir) : null;
+      }
+      if (h) { res.dist = h.t; res.wall = s; this.hitN = h.n; }
+      else this.hitN = city.faceNormal(res.seg, _v.copy(origin).addScaledVector(dir, res.dist));
+      return;
+    }
+    const inside = (d) => { _v.copy(origin).addScaledVector(dir, d); return _v.y <= groundHeight(_v.x, _v.z); };
+    if (inside(res.dist)) {
+      let a = Math.max(0, res.dist - STEP - res.dist * STEP_GROW - 0.5), b = res.dist;
+      for (let i = 0; i < 14; i++) { const m = (a + b) / 2; if (inside(m)) b = m; else a = m; }
+      res.dist = b;
+    }
+    if (res.ground && dir.y < -1e-3) {
+      const w = (WORLD.waterLevel - origin.y) / dir.y;   // над водой луч упирается в неё, а не в дно
+      if (w > 0 && w < res.dist) { res.dist = w; this.water = true; }
+    }
+    const p = _v.copy(origin).addScaledVector(dir, res.dist);
+    if (this.water) this.hitN = new THREE.Vector3(0, 1, 0);
+    else {
+      const e = 0.6, h = groundHeight(p.x, p.z);
+      this.hitN = new THREE.Vector3(h - groundHeight(p.x + e, p.z), e, h - groundHeight(p.x, p.z + e)).normalize();
+    }
+  }
+
+  // Луч режет стену: мелкая крошка, осколки стекла, изредка язычок огня. Прочность секции прежняя
+  chip(s, p) {
+    const W = this.world, n = this.hitN || W.city.faceNormal(s, p);
+    if (W.city.isGlass(s)) W.city.spawnGlass(p, n, 1, 3, 0.3);
+    if (Math.random() < 0.35) {
+      const k = 0.08 + Math.random() * 0.16;
+      W.debris.spawn(p.x + n.x * 0.3, p.y + n.y * 0.3, p.z + n.z * 0.3, k, k * 0.7, k,
+        n.x * 3 + (Math.random() - 0.5) * 3, 1 + Math.random() * 2, n.z * 3 + (Math.random() - 0.5) * 3, W.city.buildings[s.b].color, 0);
+    }
+    if (Math.random() < 0.05) W.fire.add(p.clone().addScaledVector(n, 0.3), { size: 0.5, life: 6 });
+  }
+
+  // Луч генерала: тёмно-красный → раскалённо-белый по мощности; ширина растёт и «дышит». hs — размер вспышки у цели
+  draw(eyes, end, { on, P, pulse, hs }) {
+    this.coreMat.color.setRGB(3 + 2 * P, 0.35 + 1.9 * P, 0.2 + 1.4 * P);
+    this.glowMat.opacity = 0.25 + 0.3 * P;
+    const w = on ? (0.22 + 0.78 * P) * (1 + (0.1 + 0.15 * P) * Math.sin(this.t * 60) + 0.08 * Math.sin(this.t * 23)) : 0;
+    eyes.forEach((e, i) => {
+      const b = this.beams[i], len = Math.max(0.1, e.distanceTo(end));
+      for (const m of [b.core, b.glow]) {
+        m.visible = on;
+        m.position.copy(e);
+        m.quaternion.setFromUnitVectors(Z, _v.subVectors(end, e).normalize());
+      }
+      b.core.scale.set(0.022 * w, 0.022 * w, len);
+      b.glow.scale.set(0.09 * w, 0.09 * w, len);
+      this.eyeGlow[i].position.copy(e);
+      this.eyeGlow[i].scale.setScalar(on ? 0.035 * (0.6 + 0.4 * P) : 0.012 + 0.03 * this.charge * pulse);
+    });
+    this.hitGlow.position.copy(this.hit);
+    this.hitHalo.position.copy(this.hit);
+    this.hitGlow.scale.setScalar(hs * (0.8 + 0.3 * Math.random()));
+    this.hitHalo.scale.setScalar(hs * 2.6);
+    this.hitGlow.visible = this.hitHalo.visible = hs > 0;
   }
 
   // Положение глаз в мире (по кости головы модели)
@@ -120,14 +198,15 @@ export class EyeLaser {
   }
 
   // Ищем первое препятствие вдоль луча
-  trace(origin, dir) {
+  // skip — секции, мимо которых луч прошёл, from — откуда продолжить поиск
+  trace(origin, dir, skip = null, from = 1.5) {
     const W = this.world, city = W.city;
     const range = this.range, grow = range > XARG_RANGE ? STEP_GROW : 0;
     let dist = range, seg = null, ground = false;
-    for (let d = 1.5; d < range; d += STEP + d * grow) {
+    for (let d = from; d < range; d += STEP + d * grow) {
       _v.copy(origin).addScaledVector(dir, d);
       const s = city.segAt(_v, 0.3);
-      if (s) { dist = d; seg = s; break; }
+      if (s && !skip?.has(s)) { dist = d; seg = s; break; }
       if (_v.y <= groundHeight(_v.x, _v.z)) { dist = d; ground = true; break; }
     }
     // Машины и вертолёт — ближе ли они, чем найденная точка
@@ -152,7 +231,8 @@ export class EyeLaser {
   }
 
   update(dt, firing, aimDir, player, boosted = false) {
-    const W = this.world;
+    const W = this.world, heat = this.heat;
+    heat?.tick(dt);
     // Усиление раскрывается быстро и спадает чуть медленнее
     const hard = firing && boosted;
     this.boost += ((hard ? 1 : 0) - this.boost) * (1 - Math.exp(-(hard ? 9 : 5) * dt));
@@ -187,16 +267,26 @@ export class EyeLaser {
     const pulse = 0.65 + 0.35 * Math.sin(this.t * (8 + 45 * this.charge));
     const eyeK = Math.max(this.charge * this.charge * pulse, beamOn ? 0.5 + 0.5 * P : 0);
     player.model.setEyeGlow?.(eyeK);
+    // Голос у лазера один на всех: громче он, только пока жжёт герой
+    if (heat) {
+      this.loudT = firing || this.charge > 0 || beamOn ? 0.15 : Math.max(0, this.loudT - dt);
+      W.audio?.setLaserVolume?.(this.loudT > 0 ? HERO_VOLUME : 1);
+    }
     W.audio?.setLaserBoost?.(B);
     W.audio?.setLaser(this.lit ? 1 : this.charge, beamOn ? Math.max(0.15, P) * (this.lit ? 1 : this.power) : 0);
-    if (eyeK < 0.02 && !beamOn) { this.group.visible = false; this.accSeg = null; this.acc = 0; return; }
-    this.group.visible = true;
+    if (eyeK < 0.02 && !beamOn) { this.group.visible = false; heat?.hide(); this.accSeg = null; this.acc = 0; return; }
+    this.group.visible = !heat;
 
     const eL = new THREE.Vector3(), eR = new THREE.Vector3();
     this.eyes(player, eL, eR);
     const mid = eL.clone().add(eR).multiplyScalar(0.5);
     const dir = aimDir.clone().normalize();
-    const res = this.lit ? this.trace(mid, dir) : { dist: this.hit.distanceTo(mid) };
+    let res = this.lit ? this.trace(mid, dir) : { dist: this.hit.distanceTo(mid) };
+    if (heat && this.lit) {
+      let skip = null;
+      while (res.seg?.type === 'shape' && !this.touch(mid, dir, res) && (skip?.size || 0) < 12) res = this.trace(mid, dir, (skip ??= new Set()).add(res.seg), res.dist);
+      this.refine(mid, dir, res);
+    }
     if (this.lit) this.hit.copy(mid).addScaledVector(dir, res.dist);
 
     // Зарядка: искры срываются с глаз
@@ -209,68 +299,23 @@ export class EyeLaser {
     const reach = Math.min(res.dist, Math.max(this.front, 0.1));
     const arrived = this.lit && this.front >= res.dist;
 
-    // Цвет: тёмно-красный → раскалённо-белый по мощности; ширина растёт и «дышит».
-    // Усиленный: сердцевина раскалена докрасна, не добела, вокруг неё жар и плотное красное тело,
-    // а весь поток извивается, и ширина рвётся без всякого ритма
+    const end = new THREE.Vector3().copy(mid).addScaledVector(dir, reach), atHit = arrived && res.dist < this.range - 1;
     const flare = B * Math.max(0, 1 - (this.t - this.kickT) / 0.25);
-    const c = this.hue, keep = 1 - B;
-    this.coreMat.uniforms.uColor.value.setRGB((3 + 2 * P) * (1 + 0.1 * B + 0.8 * flare), (c.g[0] + c.g[1] * P) * keep + 0.13 * B, (c.b[0] + c.b[1] * P) * keep + 0.06 * B);
-    this.coreMat.uniforms.uSoft.value = 1.2 * B;
-    this.glowMat.uniforms.uColor.value.setRGB(c.glow[0] * keep + 2.2 * B, c.glow[1] * keep + 0.02 * B, c.glow[2] * keep + 0.01 * B);
-    this.glowMat.uniforms.uOpacity.value = 0.25 + 0.3 * P + 0.15 * B;
-    this.glowMat.uniforms.uSoft.value = 1.2 * B;
-    this.rageMat.uniforms.uOpacity.value = B * (0.9 + 0.1 * Math.random());
-    for (const m of [this.coreMat, this.glowMat, this.rageMat]) {
-      m.uniforms.uT.value = this.t;
-      m.uniforms.uWrithe.value = B;
-    }
-    const rip = (1 + B * (0.5 * (Math.random() - 0.5) + 0.12 * Math.sin(this.t * 97))) * (1 + 0.7 * flare);
-    const w = beamOn ? (0.22 + 0.78 * P) * (1 + (0.1 + 0.15 * P) * Math.sin(this.t * 60) + 0.08 * Math.sin(this.t * 23)) * rip : 0;
-    [eL, eR].forEach((e, i) => {
-      const b = this.beams[i];
-      const end = _v2.copy(mid).addScaledVector(dir, reach);
-      const len = Math.max(0.1, e.distanceTo(end));
-      for (const m of [b.core, b.glow, b.rage]) {
-        m.visible = beamOn;
-        m.position.copy(e);
-        m.quaternion.setFromUnitVectors(Z, _v.subVectors(end, e).normalize());
-      }
-      const cw = 0.022 * w * (1 + 3 * B), gw = 0.09 * w * (1 + 3 * B), rw = 0.09 * w * (1 + 4 * B);
-      b.core.scale.set(cw, cw, len);
-      b.glow.scale.set(gw, gw, len);
-      b.rage.scale.set(rw, rw, len);
-      b.rage.visible = beamOn && B > 0.02;
-      this.eyeGlow[i].position.copy(e);
-      this.eyeGlow[i].material.color.setRGB(4 + 3 * B, 0.6 - 0.48 * B, 0.35 - 0.28 * B);
-      this.eyeGlow[i].scale.setScalar((beamOn ? 0.035 * (0.6 + 0.4 * P) : 0.012 + 0.03 * this.charge * pulse) * (1 + 1.8 * B));
-    });
-    // С луча срываются искры
-    if (beamOn && B > 0.2) {
-      const near = Math.min(reach, 70);
-      for (let i = 0; i < 2; i++) {
-        const a = Math.random();
-        W.sparks.burst(_v2.copy(mid).addScaledVector(dir, a * a * near), 1, { size: [0.03, 0.1 + 0.08 * B], speed: 5 + 7 * B, life: [0.08, 0.28], color: 0xff2a12, gravity: 0 });
-      }
-    }
     // glowK — сцена может ужать свечение в точке попадания, когда камера рядом с ней
-    const hs = Math.min(3, 0.25 + res.dist * 0.004) * (0.3 + 0.7 * P) * (1 + 1.1 * B) * (this.glowK ?? 1);
-    this.hitGlow.material.color.setRGB(5 + 3 * B, 1.6 - 1.1 * B, 0.7 - 0.5 * B);
-    this.hitHalo.material.color.setRGB(2.5 + 1.5 * B, 0.3 - 0.22 * B, 0.1 - 0.07 * B);
-    this.hitHalo.material.opacity = 0.35 + 0.3 * B;
-    this.hitGlow.position.copy(this.hit);
-    this.hitGlow.scale.setScalar(hs * (0.8 + 0.3 * Math.random()));
-    this.hitHalo.position.copy(this.hit);
-    this.hitHalo.scale.setScalar(hs * 2.6);
-    this.hitGlow.visible = this.hitHalo.visible = beamOn && arrived && res.dist < this.range - 1;
-    if (!arrived || res.dist >= this.range - 1) return;
+    const glowK = this.glowK ?? 1;
+    if (heat) heat.update(dt, { eL, eR, end, hit: this.hit, dir, n: this.hitN, water: this.water, res, on: beamOn, P, B, flare, eyeK, arrived: atHit, first: !!player.firstPerson, glowK });
+    else this.draw([eL, eR], end, { on: beamOn, P, pulse, hs: beamOn && atHit ? Math.min(3, 0.25 + res.dist * 0.004) * (0.3 + 0.7 * P) * glowK : 0 });
+    if (!atHit) return;
 
     // ---- воздействие
     const p = this.hit.clone();
     const dmg = Math.pow(P, 1.5) * (1 + (BOOST_DMG - 1) * B);
-    if (Math.random() < 0.3 + 0.5 * P + 0.3 * B) W.sparks.burst(p, Math.round(3 + 9 * B), { size: [0.15, 0.45 + 0.4 * B], speed: 12 + 24 * B, life: [0.2, 0.6 + 0.3 * B], color: B > 0.4 ? 0xff4a20 : 0xffb070, gravity: 20 });
+    // Обычный луч героя дома не рушит, а режет: на стене остаётся борозда (heatray.js). Рушит усиленный
+    const cut = heat && B < 0.5;
+    if (!heat && Math.random() < 0.3 + 0.5 * P) W.sparks.burst(p, 3, { size: [0.15, 0.45], speed: 12, life: [0.2, 0.6], color: 0xffb070, gravity: 20 });
     if (res.seg) {
       if (this.accSeg !== res.seg) { this.accSeg = res.seg; this.acc = 0; }
-      this.acc += DPS * dmg * dt;
+      if (!cut) this.acc += DPS * dmg * dt;
     } else if (res.boss) W.boss.takeHit(DPS * 0.5 * dmg * dt, p, dir, 'laser', W.boss.rayHit(this.hit.clone().addScaledVector(dir, -3), dir, 6)?.cap, B);
     else if (res.car) W.traffic.damageCar(res.car, CAR_DPS * dmg * dt);
     else if (res.heli && P > 0.5) W.air.crashHeli(dir.clone().multiplyScalar(15));
@@ -278,19 +323,21 @@ export class EyeLaser {
     this.tick -= dt;
     if (this.tick > 0) return;
     this.tick = 0.12;
-    if (res.seg && this.acc > 1) {
+    if (res.seg && cut) {
+      this.acc = 0;
+      this.chip(res.wall || res.seg, p);
+    } else if (res.seg && this.acc > 1) {
       // Плавим секцию: урон порциями, подпалина на стене
       const s = res.seg;
       const n = W.city.faceNormal(s, p);
-      W.city.damage(s, this.acc, p, n.clone().negate(), 4);
+      W.city.damage(s, this.acc, p, n.clone().negate(), 4, !!heat);
       this.acc = 0;
-      W.dust.burst(p, 2 + Math.round(3 * B), { size: [1.5, 3.5 + 2.5 * B], speed: 3 + 6 * B, life: [1, 2.5], color: 0x3a3634, rise: 1.5 });
+      if (!heat) W.dust.burst(p, 2, { size: [1.5, 3.5], speed: 3, life: [1, 2.5], color: 0x3a3634, rise: 1.5 });
       if (Math.random() < 0.08 + 0.2 * B) W.fire.add(p.clone().addScaledVector(n, 0.5), { size: 0.7, life: 8 });
-    } else if (res.ground) {
-      if (p.distanceTo(this.lastScorch) > 1.6 + 1.4 * B) { W.effects.crater?.(p, 1.2 + 1.6 * B); this.lastScorch.copy(p); }
-      W.dust.burst(p, 2 + Math.round(4 * B), { size: [1, 2.5 + 2 * B], speed: 4 + 9 * B, life: [0.6, 1.4], color: 0x4a4440 });
+    } else if (res.ground && !heat) {
+      if (p.distanceTo(this.lastScorch) > 1.6) { W.effects.crater?.(p, 1.2); this.lastScorch.copy(p); }
+      W.dust.burst(p, 2, { size: [1, 2.5], speed: 4, life: [0.6, 1.4], color: 0x4a4440 });
     }
-    if (B > 0.3) W.effects.flash?.(p, 8 + 10 * B);
     // Деревья и фонари у точки попадания, люди и птицы пугаются
     W.trees?.hit(p, 1.2, dir.clone().multiplyScalar(20));
     W.props?.hit(p, 0.8, dir.clone().multiplyScalar(20), 40);

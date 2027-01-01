@@ -38,9 +38,11 @@ kbd {
 /* ---------- Приборы ---------- */
 #hud { position: fixed; inset: 0; pointer-events: none; }
 
-/* Прицел: звезда и разорванное кольцо — в бою и когда герой целится; заряд удара — второе кольцо */
-#crosshair, #charge-wrap { position: absolute; left: 50%; top: 50%; width: 80px; height: 80px; margin: -40px 0 0 -40px; fill: none; opacity: 0; transition: opacity 0.25s; }
-#hud.aim #crosshair, #charge-wrap.active { opacity: 1; }
+/* Прицел: звезда и разорванное кольцо — всегда, во всех режимах (в сценах и разговорах прячет .cine); заряд удара — второе кольцо */
+#crosshair, #charge-wrap { position: absolute; left: 50%; top: 50%; width: 80px; height: 80px; margin: -40px 0 0 -40px; fill: none; transition: opacity 0.25s; }
+#hud.look #crosshair { opacity: 0; }   /* осмотр: центр кадра — сам герой, а не цель */
+#charge-wrap { opacity: 0; }
+#charge-wrap.active { opacity: 1; }
 #crosshair .star { fill: #fff3da; stroke: rgba(10, 6, 20, 0.5); stroke-width: 0.16; paint-order: stroke; }
 #crosshair .ring { stroke: #fff3da; stroke-width: 1; stroke-dasharray: 9 16; stroke-dashoffset: -8; opacity: 0.6; }
 #charge-wrap { transform: rotate(-90deg); }

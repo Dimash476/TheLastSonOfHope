@@ -1235,14 +1235,15 @@ export class City {
   isGlass(s) { return this.buildings[s.b].glass; }
 
   // ================================================================ урон
-  damage(s, amount, point, dir, force) {
+  // burn — стену режет луч: кусков меньше, а вместо дыры с трещинами на ней остаётся борозда (player/heatray.js)
+  damage(s, amount, point, dir, force, burn = false) {
     if (!s.alive) return false;
     s.hp -= amount;
     if (s.hp <= 0) { this.destroySeg(s, point, dir, force); return true; }
 
     // Частичное повреждение: куски из места удара + пыль
     const b = this.buildings[s.b];
-    const chunks = clamp(Math.round(amount / 12), 3, 12);
+    const chunks = burn ? 1 : clamp(Math.round(amount / 12), 3, 12);
     for (let i = 0; i < chunks; i++) {
       const sz = 0.4 + Math.random() * 1.5;
       this.fx.debris.spawn(
@@ -1254,10 +1255,10 @@ export class City {
         b.color, 0,
       );
     }
-    this.spawnGlass(point, this.faceNormal(s, point), b.glass ? 16 : 6, force * 0.5);
-    this.fx.dust.burst(point, 8, { size: [3, 7], speed: 6, life: [3, 6] });
+    this.spawnGlass(point, this.faceNormal(s, point), burn ? 2 : b.glass ? 16 : 6, force * 0.5);
+    if (!burn) this.fx.dust.burst(point, 8, { size: [3, 7], speed: 6, life: [3, 6] });
     // Дыра и трещины на стене в месте удара
-    if (b.kind === 'building') this.fx.effects.wallDecal?.(point, this.faceNormal(s, point), clamp(1.5 + amount / 25, 2, 9), s.index);
+    if (b.kind === 'building' && !burn) this.fx.effects.wallDecal?.(point, this.faceNormal(s, point), clamp(1.5 + amount / 25, 2, 9), s.index);
     this.writeSeg(s);
     return false;
   }

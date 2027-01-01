@@ -60,7 +60,7 @@ export class Player {
     this.dashDir = new THREE.Vector3();
     this.ghostT = 0;
     this.held = null; // { kind, sys, ref }
-    this.laser = new EyeLaser(scene, world, { orange: true });
+    this.laser = new EyeLaser(scene, world, { hero: true });
     this.lasering = false;
     this.breath = new FrostBreath(scene, world);
     this.absorb = new EnergyDraw(scene, world);
@@ -158,11 +158,11 @@ export class Player {
     if (this.driven) {
       this.driven(dt, input, camDir);
       this.tickPunch(dt, camDir);
-      // Сцена может держать луч героя включённым (beamHold: 'plain' | 'boost'), иначе он гаснет
-      this.laser.update(dt, !!this.beamHold, this.laserAim || camDir, this, this.beamHold === 'boost');
       this.breath.update(dt, false, camDir, this);
       this.updateOrientation(dt, camDir, camFlat);
       this.updateAnimation(dt, camDir);
+      // Сцена может держать луч героя включённым (beamHold: 'plain' | 'boost'), иначе он гаснет
+      this.laser.update(dt, !!this.beamHold, this.laserAim || camDir, this, this.beamHold === 'boost');
       this.updateCloth(dt);
       this.updateHeld();
       // Кулак может набирать силу и в сцене (комбо): chargeFx 0..1
@@ -219,7 +219,6 @@ export class Player {
 
     // Лазер из глаз (удерживать Z, вместе с ЛКМ — усиленный): бьёт туда, куда смотрит камера
     this.lasering = input.laser && !this.slamming && !this.held && this.charge <= 0;
-    this.laser.update(dt, this.lasering, this.laserAim || camDir, this, input.laserBoost);
 
     // Холодное дыхание (удерживать Y, вместе с ЛКМ — метель): дует туда, куда смотрит камера
     this.breathing = input.breath && !this.slamming && !this.held && this.charge <= 0;
@@ -433,6 +432,8 @@ export class Player {
 
     this.updateOrientation(dt, camDir, camFlat);
     this.updateAnimation(dt, camDir);
+    // Луч — когда тело уже на месте этого кадра: иначе на скорости он отстаёт от глаз на метры
+    this.laser.update(dt, this.lasering, this.laserAim || camDir, this, input.laserBoost);
     this.updateCloth(dt);
     this.updateHeld();
 

@@ -693,7 +693,8 @@ export class HeroModel {
       this.skinned = sk;
       // Как на снимках: широкий от плеч (ложится на дельты), тяжёлый, почти прямыми крупными складками,
       // длина как до кроя по фото — подол на 0,3 м ниже щиколоток (автор: над щиколотками «короткий»); бархат — свет скользит по складкам
-      this.cape = new Cape(this.group, { shoulder: 1.18, flare: 3.2, open: 0.75, pleats: 5, hem: 0.3, roughness: 0.6, sheen: 1, sheenRoughness: 0.32 });
+      this.cape = new Cape(this.group, { shoulder: 1.18, flare: 3.2, open: 0.75, pleats: 5, hem: 0.3, roughness: 0.6, sheen: 1, sheenRoughness: 0.32, fine: true });
+      slimHips(sk, body);
       this.setSkin(this.skin);
       this.readyRes(true);
     }).catch((e) => {
@@ -1357,6 +1358,24 @@ export function sculptBody(sk, body, eyes, hero = false) {
   P.needsUpdate = true;
   g.computeVertexNormals();
   g.computeBoundingBox();
+}
+
+// Ягодицы меньше: всё, что выступает назад за линию «поясница — задняя сторона бедра», прижато к ней.
+// Ноги, спина и бока не меняются
+const HIP_KEEP = 0.27, HIP_SOFT = 0.012;   // сколько остаётся от выступа; м: у самой линии переход плавный, без ребра
+function slimHips(sk, body) {
+  const g = body.geometry, P = g.attributes.position, { u, hips } = bodyRefs(sk, body);
+  for (let i = 0; i < P.count; i++) {
+    const x = P.getX(i) / u - hips.x, y = P.getY(i) / u - hips.y, z = P.getZ(i) / u - hips.z;
+    if (Math.abs(x) > 0.24 || y < -0.3 || y > 0.12) continue;
+    const back = THREE.MathUtils.mapLinear(y, 0.1, -0.24, -0.068, -0.1), d = back - z;
+    if (d <= 0) continue;
+    const to = HIP_KEEP * d + (1 - HIP_KEEP) * HIP_SOFT * (1 - Math.exp(-d / HIP_SOFT));
+    const w = THREE.MathUtils.smoothstep(y, -0.3, -0.2) * (1 - THREE.MathUtils.smoothstep(y, 0.07, 0.12));
+    P.setZ(i, (hips.z + z + (d - to) * w) * u);
+  }
+  P.needsUpdate = true;
+  g.computeVertexNormals();
 }
 
 // Глаза героя крупнее: каждое глазное яблоко растёт от своего центра (веки раскрывает sculptBody)

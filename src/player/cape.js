@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CapeSurface } from './capefine.js';
 
 // Длинный тяжёлый плащ: ткань из сетки точек (Verlet + ограничения длины).
 // Верхние ряды — кокетка: лежит на плечах и вокруг основания шеи, каждая её точка привязана
@@ -45,6 +46,12 @@ const PLEATS = 4;         // складок поперёк висящего пл
 // (растут к подолу, медленно дышат — не трепет на ветру), края заворачиваются вперёд. На скорости гаснет
 const BILLOW = 28, LOBES = 4, BILLOW_HZ = 0.13, EDGE_WRAP = 0.35, BILLOW_ON = 5, BILLOW_OFF = 45;
 const DRAPE_CALM = 12;    // м/с: до такого потока (подъём в зависании) осадка держит складки целиком
+// Плащ героя (fine). На скорости ткань не раскрывается плоским листом: ширина собрана (FINE_OPEN — раскрытие
+// подола сверх плеч), поперёк — продольные складки (FINE_PLEAT), по ним к подолу бежит волна (FINE_WAVE); силы — доли напора воздуха
+const FINE_OPEN = 0.42, FINE_GATHER = 0.035, FINE_PLEAT = 0.13, FINE_WAVE = 0.12;
+const FINE_FLAT = 0.02;                   // ряд ткани держится вместе: углы подола не улетают от середины шипами
+const FINE_ON = 12, FINE_FULL = 34;       // м/с: с какого потока складки полёта появляются и где они уже целиком
+const FINE_PAD = 0.03;                    // м: зазор до ног и рук больше — ткань крупной сеткой не прорезается сапогами
 
 const _v = new THREE.Vector3();
 const _g = new THREE.Vector3();
@@ -163,7 +170,20 @@ export class Cape {
     this.mesh.frustumCulled = false;
     // До первого кадра с кокеткой ткань схлопнута в точку (видимость каждый кадр ставит камера)
     geo.attributes.position.array.fill(0);
+    // Плащ героя: своя сетка и ткань на экране (capefine.js), неровные складки, складки на скорости
+    this.fine = !!opts.fine;
+    if (this.fine) {
+      this.surface = new CapeSurface(W, H, mat);
+      this.mesh.geometry = this.surface.geo;
+      this.mesh.material = this.surface.mat;
+    }
     parent.add(this.mesh);
+  }
+
+  // Шаг точек поперёк в ряду y по выкройке, м
+  rowStep(y) {
+    if (y < YOKE - 1) return this.wTop / (W - 1);
+    return this.w0 * (1 + (this.flare - 1) * Math.pow((y - (YOKE - 1)) / (H - YOKE), 1.3)) / (W - 1);
   }
 
   // Повесить заново (сцена переставила персонажа): со следующего кадра ткань висит от кокетки
@@ -212,7 +232,10 @@ export class Cape {
       // они глубже к подолу; подол волной, края к низу заворачиваются вперёд
       const rw = this.w0 * (1 + (this.flare - 1) * Math.pow(v, 1.3)), cm = Math.min(1, this.w0 * (1 + this.open * Math.pow(v, 1.4)) / rw);
       const lam = rw * cm / this.pleats, amp = lam / (2 * Math.PI) * Math.sqrt(2 * (1 / (cm * cm) - 1));
-      const pp = x / (W - 1) * Math.PI * 2 * this.pleats, pleat = amp * (1 - Math.cos(pp));
+      // У нового плаща складки разной ширины: фаза идёт неровно, глубина — по ширине складки (длина ткани та же)
+      const u1 = x / (W - 1), uw = this.fine ? u1 + 0.034 * Math.sin(6.283 * u1 + 0.8) + 0.021 * Math.sin(15.1 * u1 + 2.1) - 0.0245 - 0.018 : u1;
+      const wide = this.fine ? 1 / (1 + 0.034 * 6.283 * Math.cos(6.283 * u1 + 0.8) + 0.021 * 15.1 * Math.cos(15.1 * u1 + 2.1)) : 1;
+      const pp = uw * Math.PI * 2 * this.pleats, pleat = amp * wide * (1 - Math.cos(pp));
       const edge = Math.max(0, Math.abs(x / (W - 1) - 0.5) * 2 - 0.7) / 0.3;
       this.hang[k] = this.hang0[k] = a.x * cm;
       this.hangZ[k] = this.hangZ0[k] = 0.04 * v + 0.22 * v * v + pleat - 0.22 * edge * edge * v * v;
@@ -327,6 +350,11 @@ export class Cape {
     const idle = Math.max(0, 1 - airLen / 6);
     const bil = BILLOW * Math.min(1, airLen / BILLOW_ON) * Math.max(0, 1 - airLen / BILLOW_OFF);
     const iW1 = 1 / (W - 1), ivH = 1 / (H - YOKE);
+    // Новый плащ на скорости: силы складок и волны — доли напора (см. FINE_*)
+    const fk = this.fine ? Math.min(1, Math.max(0, (airLen - FINE_ON) / (FINE_FULL - FINE_ON))) : 0, press = AIR_N * airLen * airLen;
+    const fPleat = FINE_PLEAT * press * fk, fWave = FINE_WAVE * press * fk;
+    this.gather = FINE_GATHER * fk;
+    this.pad = this.fine ? FINE_PAD : 0;
 
     const YO = this.yOld;
     const adx = ad.x, ady = ad.y, adz = ad.z, e1x = _e1.x, e1y = _e1.y, e1z = _e1.z, e2x = _e2.x, e2y = _e2.y, e2z = _e2.z;
@@ -390,6 +418,14 @@ export class Cape {
           const fb = f - b * EDGE_WRAP * edge * (1.2 + Math.sin(wt2 * 0.7 + 4 * v));
           const fs = b * 0.35 * Math.cos(ph);
           ax += bkx * fb + sdx * fs; ay += bky * fb + sdy * fs; az += bkz * fb + sdz * fs;
+        }
+        if (fk > 0) {
+          // Продольные складки медленно блуждают поперёк, волна бежит по потоку к подолу и растёт к нему
+          const x = k % W, v = (((k / W) | 0) - (YOKE - 1)) * ivH, up1 = x * iW1, r = Math.min(1, v * 3.2);
+          const ph = this.hangP[k] + 0.7 * Math.sin(t * 0.9 + v * 2.3) + 0.5 * Math.sin(t * 1.7 + up1 * 5.0);
+          const wv = kw * 0.8 * (px * adx + py * ady + pz * adz - wc * t);
+          const ed = Math.abs(up1 * 2 - 1), f = fPleat * r * (1 - 0.75 * ed * ed * ed) * Math.cos(ph) + fWave * v * (0.35 + 0.65 * v) * (Math.sin(wv + 2.6 * up1) + 0.5 * Math.sin(1.83 * wv - 5.2 * up1 + 0.9));
+          ax -= nx * f; ay -= ny * f; az -= nz * f;
         }
         // Впереди корпуса — мягко за спину
         const ahead = -((px - pcx) * bkx + (py - pcy) * bky + (pz - pcz) * bkz);
@@ -489,6 +525,22 @@ export class Cape {
         P[i] += sx * e + bx * f + ux * d; P[i + 1] += sy * e + by * f + uy * d; P[i + 2] += sz * e + bz * f + uz * d;
       }
     }
+    // Новый плащ на скорости: ширина мягко собирается к середине — лишняя ткань уходит в продольные складки
+    if (this.gather > 0) {
+      const [sx, sy, sz, mx, my, mz, bx, by, bz] = this.sd, c = (W - 1) / 2, flat = FINE_FLAT * this.gather / FINE_GATHER;
+      for (let y = YOKE; y < H; y++) {
+        const v = (y - (YOKE - 1)) / (H - YOKE), i0 = y * W * 3;
+        let mid = 0;
+        for (let i = i0; i < i0 + W * 3; i += 3) mid += P[i] * bx + P[i + 1] * by + P[i + 2] * bz;
+        mid /= W;
+        for (let x = 0; x < W; x++) {
+          const i = i0 + x * 3, ed = Math.abs(x - c) / c;
+          const want = (x - c) / (W - 1) * this.w0 * (1 + FINE_OPEN * v), at = (P[i] - mx) * sx + (P[i + 1] - my) * sy + (P[i + 2] - mz) * sz;
+          const e = (want - at) * this.gather, f = (mid - P[i] * bx - P[i + 1] * by - P[i + 2] * bz) * flat * (0.4 + 1.6 * ed * ed);
+          P[i] += sx * e + bx * f; P[i + 1] += sy * e + by * f; P[i + 2] += sz * e + bz * f;
+        }
+      }
+    }
     // Привязи: от нижнего ряда кокетки по своей колонке не дальше длины кроя
     const TR = this.tr, r0 = (YOKE - 1) * W;
     for (let k = F0; k < N; k++) {
@@ -534,7 +586,7 @@ export class Cape {
         const qx = px - ax, qy = py - ay, qz = pz - az, c = j / 7, D = CD[c];
         if (D > 0) {
           const o = c * 9, t = qx * U[o] + qy * U[o + 1] + qz * U[o + 2], L = CL[c];
-          const e = t < 0 ? -t : t > L ? t - L : 0, R = r + OUT_PAD, M = c < 4 || c > 7 ? R + OUT_SIDE : R;
+          const e = t < 0 ? -t : t > L ? t - L : 0, R = r + OUT_PAD + (this.pad || 0), M = c < 4 || c > 7 ? R + OUT_SIDE : R;
           if (e >= M) continue;
           const l = qx * U[o + 6] + qy * U[o + 7] + qz * U[o + 8], q2 = l * l + e * e;
           if (q2 >= M * M) continue;
@@ -584,8 +636,17 @@ export class Cape {
     return V;
   }
 
+  // Новый плащ: мелкая рябь поперёк края (точка вверх, точка вниз) — не складка, а дрожь сетки: вдоль ткани разглаживаем
+  calm(V) {
+    const T = this.tmp ??= new Float32Array(N * 3), S = W * 3;
+    T.set(V);
+    for (let i = F0 * 3; i < (N - W) * 3; i++) V[i] = T[i] * 0.5 + (T[i - S] + T[i + S]) * 0.25;
+    return V;
+  }
+
   // Из осей симуляции — в оси модели (сетка висит в группе модели)
   writeGeometry() {
+    if (this.fine) { this.surface.write(this.calm(this.smooth()), _mi.elements, (y) => this.rowStep(y)); return; }
     const a = this.geo.attributes.position.array, an = this.geo.attributes.normal.array, P = this.smooth(), NR = this.nrm, e = _mi.elements;
     this.normals(P);
     // PlaneGeometry нумерует строки сверху вниз — как и наша сетка; её лицевая сторона — против наших нормалей

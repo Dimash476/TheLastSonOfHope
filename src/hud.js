@@ -111,8 +111,6 @@ export class HUD {
 
   update(dt, player) {
     this.speed(dt, this.trueSpeed(player, dt));
-    // Прицел-звезда — в бою и когда есть чем целиться; в свободном полёте центр кадра чистый
-    this.el.hud.classList.toggle('aim', !this.el.heroUI.classList.contains('hidden') || player.charge > 0 || player.lasering || player.breathing || !!player.held);
     const nb = player.nearBody;
 
     // Подсказка: можно погладить собаку или кошку
